@@ -1,0 +1,26 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <AssemblyName>SharpBoot</AssemblyName>
+    <RootNamespace>SharpBoot</RootNamespace>
+    <PackageId>Sevencat.SharpBoot</PackageId>
+    <Description>Spring Boot 风格的 .NET IoC 注解框架：注解集合、容器无关 SPI、SpEL 表达式引擎与装配编排。默认后端见 Sevencat.SharpBoot.Autofac。</Description>
+    <PackageTags>spring;ioc;di;aop;annotations</PackageTags>
+    <IsPackable>true</IsPackable>
+    <!-- 不做 NativeAOT 目标：本框架依赖程序集扫描与反射注入，与裁剪/AOT 根本冲突。
+         AOT 场景应改用其它 DI 方案，理由见 docs/decisions.md §10。 -->
+    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="8.0.2" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.0" />
+  </ItemGroup>
+
+</Project>

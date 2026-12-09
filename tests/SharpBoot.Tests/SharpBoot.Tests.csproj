@@ -1,0 +1,32 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <!-- 测试工程不产出公开 API，关闭文档与 AOT 分析器以免噪音 -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsAotCompatible>false</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- SharpBoot.Autofac 用 PrivateAssets=all 引用 Autofac，运行时程序集不会流到引用方；
+         测试需要真实 Autofac 才能跑后端用例，因此在此显式引用同一版本。
+         ILRepack 内嵌（sharpboot-272972.19）落地后，这一条可以去掉。 -->
+    <PackageReference Include="Autofac" Version="9.3.5" />
+    <PackageReference Include="Microsoft.Extensions.Configuration" Version="10.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SharpBoot\SharpBoot.csproj" />
+    <ProjectReference Include="..\..\src\SharpBoot.Autofac\SharpBoot.Autofac.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

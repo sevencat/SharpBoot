@@ -1,0 +1,337 @@
+# SharpBoot 设计决策记录
+
+本文件是任务的唯一决策来源（对应 `bds` 中 `sharpboot-272972.1`）。所有实现必须与此处一致；若要改变结论，先改本文件并说明理由与影响面。
+
+状态：已定稿（2026-12-09）
+
+---
+
+## 1. 交付形态
+
+对外只有两个包，用户的典型操作是「只装一个包」。
+
+| NuGet 包 ID | 程序集名 | 根命名空间 | 内容 |
+|---|---|---|---|
+| `Sevencat.SharpBoot` | `SharpBoot.dll` | `SharpBoot` | 门面兼引擎 |
+| `Sevencat.SharpBoot.Autofac` | `SharpBoot.Autofac.dll` | `SharpBoot.Autofac` | Autofac 后端，ILRepack 内嵌 `Autofac.dll` |
+| `Sevencat.SharpBoot.DryIoc`（将来） | `SharpBoot.DryIoc.dll` | `SharpBoot.DryIoc` | DryIoc 后端，同样内嵌 |
+
+规则：
+
+1. **包 ID 带厂商前缀，程序集名不带。** `AssemblyName` 与 `RootNamespace` 一致，用户 `using SharpBoot.Attributes;` 看不到任何厂商名。
+2. **依赖方向单向**：实现包引用门面包，门面包不知道任何容器厂商。
+3. **内嵌的容器程序集必须 `internalize`**，因此同一进程里两个都内嵌 Autofac 的库不会互相冲突。
+4. **公开 API 不允许出现容器类型**（`Autofac.*`、`DryIoc.*`）。这是内嵌能成立的前提，也是后端可替换的保证。用 API 审批测试守住。
+5. 实现包对容器的 `PackageReference` 必须 `PrivateAssets="all"` 且 `ExcludeAssets="runtime"`，否则用户会同时装到真正的 `Autofac.dll`，与内嵌副本撞类型标识。
+6. 保留 `-p:EmbedBackend=false` 构建开关，产出「普通依赖 Autofac」的非合并版本，供排障与需要与真实 Autofac 共存的用户使用。
+
+`SharpBoot.dll` 内部组织结构（单程序集，四个命名空间）：
+
+```
+SharpBoot.Attributes      注解全集
+SharpBoot.Abstractions    IContainer / IServiceScope / IContainerBackend / IActivationContext
+                          IBeanFactory / IExpressionEngine / IPropertyResolver / IProxyFactory
+                          IocModule / IIocModule / BeanDefinition / ServiceKey / 诊断接口
+SharpBoot.Expressions     SpEL 引擎（自研，零第三方依赖）
+SharpBoot.Engine          扫描、条件、注入、生命周期、AOP 链编排
+```
+
+编排逻辑（扫描/注入/AOP）放在门面里，因为它只通过 `IContainerBackend` 与容器交互。换后端只需要写一个后端项目，不复制引擎。
+
+## 2. 模块扩展点
+
+```csharp
+public interface IIocModule
+{
+    // 最小识别面：容器与宿主据此发现模块
+}
+
+public abstract class IocModule : IIocModule
+{
+    // 可覆写的注册钩子，由引擎在注册阶段调用
+}
+```
+
+- 名字叫 `IocModule`，不叫 `Module`（避免与 `Autofac.Module` 同名歧义），也不叫 `ApplicationModule`（`Application` 含义过窄）。
+- 与 `Autofac.Module` 无任何继承关系；内嵌后 `Autofac.Module` 已不可见，双重保险。
+- `IIocModule` 只暴露最小成员，供「只引用门面包」的类库做标记；`IocModule` 提供可覆写钩子。
+
+## 3. 目标框架
+
+```xml
+<TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+<LangVersion>12</LangVersion>
+```
+
+- **最低 `net8.0`**。`DispatchProxy`、`RuntimeFeature.IsDynamicCodeSupported`、`IsAotCompatible`、`EnableConfigurationBindingGenerator`、`RequiresDynamicCode` 在 net8 全部齐备。
+- 不支持 net6/net7（已 EOL，且配置源生成器与 AOT 分析器缺失）。
+- 库多目标，**测试与示例只跑 `net10.0`**，CI 不需要装多套测试宿主。
+- 共用代码锁 **C# 12**。C# 13/14 语法（`field`、`params ReadOnlySpan`、扩展成员）一律不用，不开 `#if` 分裂代码。
+- net8 已于 2026-11-10 结束支持，仅作兼容性目标，不承诺安全补丁。
+
+工程属性（所有项目统一）：
+
+```
+Nullable=enable
+TreatWarningsAsErrors=true
+GenerateDocumentationFile=true      // 缺失 XML 注释即 error（CS1591）
+IsAotCompatible=true
+IsTrimmable=true
+EnableConfigurationBindingGenerator=true
+```
+
+## 4. 注解面
+
+命名对齐 Spring，不沿用 `Autofac.Annotation` 的拼写错误（`PreDestory`）。
+
+### 4.1 组件声明
+
+| 注解 | 目标 | 语义 |
+|---|---|---|
+| `[Component]` | Class | 通用组件；`Name`、`Lifetime` 可设 |
+| `[Service]` | Class | `Component` 的语义别名，用于服务层 |
+| `[Repository]` | Class | 同上，用于持久层 |
+| `[Controller]` / `[RestController]` | Class | 同上，标记 Web 层 |
+| `[Configuration]` | Class | 配置类，内部 `[Bean]` 方法产出定义 |
+| `[ConfigurationProperties(prefix)]` | Class | 前缀绑定强类型配置，注册为单例 |
+
+派生注解不引入新的运行时语义，只是可读性标记；引擎按「是否继承自 `ComponentAttribute`」统一识别，避免开关式枚举。
+
+### 4.2 注册与导入
+
+| 注解 | 目标 | 语义 |
+|---|---|---|
+| `[Bean]` | Method | 方法返回值注册为 Bean；支持 `Name`、`Lifetime`、`InitMethod`、`DestroyMethod`、`DependsOn` |
+| `[Import(params Type[])]` | Class | 导入组件、`IImportSelector` 或 `IImportBeanDefinitionRegistrar` 实现 |
+| `IImportSelector`（接口） | — | `SelectImports(...)` 返回要导入的类型 |
+| `IImportBeanDefinitionRegistrar`（接口） | — | `RegisterBeanDefinitions(...)` 拿到注册上下文做任意登记 |
+| `[ComponentScan(...)]` | Class | 声明扫描范围（程序集 + 命名空间前缀） |
+| `IocModule` / `IIocModule` | — | 代码式注册入口 |
+| `[AliasFor(attr, Annotation = ...)]` | Property / Field | 组合注解的属性别名，把自定义注解的值映射到元注解 |
+
+### 4.3 注入
+
+| 注解 | 目标 | 语义 |
+|---|---|---|
+| `[Autowired(required)]` | Constructor / Property / Field / Method | 按类型注入（Spring 风格） |
+| `[Inject(required)]` | 同上 | JSR-330，语义等价于 `[Autowired]` |
+| `[Resource(name)]` | Property / Field / Parameter / Method | JSR-250，默认按名称注入；未给名时取成员名 |
+| `[Qualifier(name)]` | 参数 / 属性 / 字段 | 按名称限定，可与三种注入注解组合 |
+| `[Named(value)]` | 参数 / 属性 / 字段 / 类 | JSR-330 名称限定，等价于 `[Qualifier]` |
+| `[Value(text)]` | 参数 / 属性 / 字段 | 配置值注入，支持 `${}` 与 `#{}`，见 §6 |
+| `[Primary]` | Class / Method | 同类型多候选时的首选 |
+| `[Lazy]` | Class / 参数 / 属性 / 字段 | 延迟创建；类级另表示不参与 eager 预实例化 |
+
+三种注入注解语义等价，可混用；名称限定的优先级为「注入注解自带名称 > `[Qualifier]` > `[Named]`」。
+
+### 4.4 生命周期与顺序
+
+| 注解 | 目标 | 语义 |
+|---|---|---|
+| `[Scope(lifetime)]` | Class / Method | `Singleton` / `Prototype` / `Scoped` |
+| `[PostConstruct]` | Method | 依赖注入完成后调用 |
+| `[PreDestroy]` | Method | 容器释放前调用（注意拼写是 `PreDestroy`） |
+| `[DependsOn(params ...)]` | Class / Method | 强制先实例化的类型或 Bean 名；缺失不致命 |
+| `[Order(index)]` | Class / Method | 注册与通知链顺序，值小者优先/在外层 |
+| `[Profile(...)]` | Class / Method | 仅在指定 profile 激活时注册 |
+
+### 4.5 配置
+
+| 注解 | 目标 | 语义 |
+|---|---|---|
+| `[PropertySource(path)]` | Class | 附加配置源；`Path`、`Order`、`Optional`、`ReloadOnChange` |
+| `[ConfigurationProperties(prefix)]` | Class | 按前缀绑定到强类型对象 |
+| `[EnableConfigurationProperties(types)]` | Class | 显式列出要绑定的配置类型，不依赖扫描 |
+| `[ConfigurationPropertiesScan(packages)]` | Class | 按命名空间扫描配置类型；AOT 下应改用上一条 |
+| `[ConstructorBinding]` | Class / Constructor | 配置类型走构造器绑定而非属性赋值 |
+| `[Profile]` | Class | 见上 |
+
+### 4.6 条件装配
+
+| 注解 | 语义 |
+|---|---|
+| `[ConditionalOnBean]` / `[ConditionalOnMissingBean]` | 容器中是否已存在（可指定类型与名称） |
+| `[ConditionalOnSingleCandidate(type)]` | 指定类型恰好一个候选时成立 |
+| `[ConditionalOnClass]` / `[ConditionalOnMissingClass]` | 指定类型是否可加载 |
+| `[ConditionalOnProperty]` | 配置项是否存在/等于指定值/不等于指定值 |
+| `[ConditionalOnExpression]` | 表达式为真 |
+| `[Conditional]`（抽象基类） | 自定义条件扩展点，实现 `Matches(IConditionContext)` |
+
+Web 相关条件（`OnWebApplication`、`OnWarDeployment`、`OnResource`、`OnJava`）**暂不实现**，
+等 `SharpBoot.Web` 存在后再补，否则只能写无法验证的判定逻辑。
+
+### 4.7 AOP
+
+| 注解 | 目标 | 语义 |
+|---|---|---|
+| `[Aspect]` | Class | 切面类，本身是 Bean |
+| `[Pointcut(expr)]` | Method | AspectJ 子集表达式，见 §8 |
+| `[Before]` / `[Around]` / `[After]` / `[AfterReturning]` / `[AfterThrowing]` | Method | 通知方法 |
+| `[IgnoreAop]` | Class / Method | 排除切面，保留以兼容原库用法 |
+
+## 5. 解析与生命周期语义
+
+### 5.1 默认生命周期是 Singleton
+
+这是与 `Autofac.Annotation` 最重要的差异——它默认 transient，我们默认 singleton（对齐 Spring）。全局默认可用配置改写，单点用 `[Scope]` 覆盖。
+
+- **Singleton 默认 eager**：容器构建完成后立即实例化，实例化顺序按 `[Order]` + `MetadataToken`（同 Spring 的依赖排序思路）。
+- `[Lazy]` 的 singleton 不参与 eager。
+- **Prototype** 每次解析新实例，销毁由容器托管。
+- **Scoped** 每个作用域一个实例。
+
+### 5.2 构造器选择
+
+1. 标了 `[Autowired]` 的构造器优先；有多个则报错。
+2. 无标注时选「可解析参数最多」的公开构造器；平手时取参数最多者；仍平手报错并列出候选。
+
+### 5.3 循环依赖
+
+**不支持任何形式的循环依赖**，包括构造器环与属性/字段环。
+
+- 检测到环时抛 `CircularDependencyException`，消息包含完整链路。
+- 打破环的唯一手段是 `[Lazy]` 或 `ObjectFactory<T>`：它们延迟到首次访问才解析，因此不构成激活期闭环。
+- 也可以改为由调用方按需从容器获取，而不是声明为依赖。
+
+理由：属性环需要「提前暴露未完成注入的实例」。这个能力在 Spring 里由三级缓存实现，而我们的后端是 Autofac——它的解析管道在激活前就做循环检测，早于引擎的注入流程，无法插入半成品。要支持只能绕过容器管道自己造一套实例管理，等于重造容器，与「门面只做编排」的架构冲突。
+
+明确报错比隐式半成品更安全：半成品实例在被注入完成前被别的对象使用，是难以排查的时序问题。
+
+### 5.4 初始化与销毁顺序
+
+```
+构造 → 属性/字段注入 → [Autowired] 方法 → BeanPostProcessor.Before
+→ [PostConstruct] → InitMethod → BeanPostProcessor.After → 就绪
+→ （释放时）[PreDestroy] → DestroyMethod → Dispose
+```
+
+支持 `IAsyncDisposable`，异步路径优先。
+
+## 6. 配置与表达式
+
+### 6.1 配置源
+
+基于 `Microsoft.Extensions.Configuration`，`[PropertySource]` 支持文件路径、内嵌资源、自定义 `IConfigurationProvider`、默认源（`appsettings.json`）。多个源按 `Order` 升序叠加，后者覆盖前者。
+
+### 6.2 占位符 `${...}`
+
+- `"${key}"` 取配置值。
+- `"${key:default}"` 取不到时用默认值。
+- **递归解析**：值里还能再有占位符；带循环检测，命中即抛异常并给出环路。
+- 整体只有一个占位符时**按目标类型转换**（`int`/`bool`/`List<T>`/`Dictionary<,>`/枚举/`TimeSpan` 等），与文本混排时按 `string` 处理。
+- 环境变量模式三选一：`Never` / `Fallback`（配置优先）/ `Override`（环境变量优先）。
+- 解析失败：`IgnoreUnresolvablePlaceholders=true` 返回 `null`，否则抛异常，消息包含目标成员、键名与已尝试的配置源。
+
+### 6.3 表达式 `#{...}`
+
+自研 SpEL 兼容子集，藏在 `IExpressionEngine` 后面，**不以 `Spring.EL 1.0.5` 为运行时依赖**（该包 2020 年后无维护）。
+
+- `"#{expr}"`：整串求值，结果按目标类型转换。
+- `"abc-#{expr}-def"`：文本模板，表达式结果拼成字符串。
+- `${}` 先于 `#{}` 处理，因此 `#{}` 里可以嵌套 `${key}`。
+- 支持从容器取 Bean，并可与 `[Qualifier]` 组合。
+
+安全：`ExpressionOptions` 控制允许的类型/命名空间、是否允许 `T()`、`new`、静态成员调用、最大长度与深度。默认**拒绝**任意静态调用（Spring 的 `T(java.lang.Runtime)` 类风险在 .NET 同样成立）。
+
+AOT 模式：占位符、字面量、运算符可用；`T()` / `new` / 静态成员默认禁用。
+
+### 6.4 优先级
+
+```
+最外层：${} 递归替换
+其次：#{} 表达式求值（可出现在字符串任意位置）
+最后：类型转换
+```
+
+## 7. AOP
+
+### 7.1 只支持接口代理
+
+- 运行时用 BCL 的 `System.Reflection.DispatchProxy`，**不引入 Castle.Core**。
+- **不做类代理**，也不做编译期源码生成代理。
+- 目标类型没有接口时：跳过代理，输出一条诊断，不抛异常。
+- 后果（必须写进 README）：`@Transactional`、`@Cacheable` 这类注解只能作用于**有接口的服务**，或直接标在接口方法上。
+
+### 7.2 通知顺序（我们自己的规格）
+
+单个切面、`[Order]` 值相同（同一 group）时：
+
+```
+Around 进入
+  Before
+    目标方法
+  AfterReturning（正常返回时）
+  AfterThrowing（抛异常时）
+  After（finally，两条路径都执行）
+Around 退出（可改写返回值，也可吞掉异常）
+```
+
+多个切面按 `[Order]` 升序，值小者在外层。自调用（`this.Method()`）不经过代理，这一行为写进文档并用测试固化。
+
+### 7.3 `DispatchProxy` 的已知边界（必须实测确认，见 spike）
+
+- 泛型约束接口（`IRepository<T> where T : class`）无法代理，命中时抛带类型名与处理建议的明确异常。
+- 不拦截 `object` 成员（`ToString`/`Equals`/`GetHashCode`）。
+- 每次调用有 `object[]` 分配与值类型装箱开销；用缓存的接口方法映射与预编译委托降低。
+- `RuntimeFeature.IsDynamicCodeSupported == false`（NativeAOT）时切换到 `NullProxyFactory`，AOP 整体降级为 no-op，只记一条启动诊断。
+
+### 7.4 Pointcut 语法
+
+AspectJ 子集：
+
+```
+execution([modifiers] ret [declaringType.]method(params) [throws T])
+within(typePattern)
+@annotation(attrType) | @within(attrType) | @target(attrType)
+args(typePattern, ...)
+bean(namePattern)
+```
+
+- 通配：`*` 单段任意字符，`..` 任意参数/任意包层级，`+` 子类型。
+- 组合：`&&`、`||`、`!` 与括号。
+- 匹配在启动期预编译成「类型 → 方法」索引，运行期只查表。
+- **兼容入口**：`[Pointcut(Class="*Service", Method="Get*")]` 这类 SQL-Like 属性写法保留，内部翻译成等价表达式，方便从 `Autofac.Annotation` 迁移。
+
+## 8. 与 `Autofac.Annotation` 的刻意差异
+
+| 项 | `Autofac.Annotation` | SharpBoot |
+|---|---|---|
+| 默认生命周期 | Transient | **Singleton**（对齐 Spring） |
+| 单例实例化时机 | 懒 | **eager**，`[Lazy]` 可跳过 |
+| 代理 | Castle，类 + 接口 | **仅接口**，`DispatchProxy` |
+| 表达式 | 已删除（README 明示），残留注释与测试 | **自研 SpEL 子集 + 模板** |
+| 拼写 | `PreDestory` | `PreDestroy` |
+| 按名注入 | `Component.Key` | `[Qualifier]` / `Bean.Name` |
+| 程序集发现 | 默认加载输出目录全部 DLL | **只接受显式列表/`[ComponentScan]`** |
+| XML 配置 | 已移除 | 不支持 |
+| Config 类自调用 `@Bean` 方法 | 子类代理拦截，返回单例 | **不拦截**，返回新实例；用分析器与启动诊断提示 |
+| 条件求值时机 | 类级在注册前、`@Bean` 级在 Build 期 | 统一按注册顺序即时求值，保证 `OnBean`/`OnMissingBean` 可预期 |
+| 循环依赖 | 属性环靠半成品实例 | **一律报错**，用 `[Lazy]`/`ObjectFactory<T>` 打破 |
+| AOT | 不承诺 | **不承诺**，且不为其付改造代价 |
+
+## 9. 明确不做
+
+1. 类代理、编译期代理生成（`[Transactional]` 用于无接口类属于不支持场景）。
+2. 循环依赖，含属性/字段环（见 §5.3）。
+3. 全目录程序集扫描（只接受显式程序集列表或 `[ComponentScan]`）。
+4. XML 配置。
+5. `net6`/`net7` 支持。
+6. 以 `Spring.EL` 作为运行时依赖。
+7. `@Configuration` 类的子类增强（CGLIB 等价物）。
+8. **NativeAOT 与裁剪**（见 §10）。
+
+## 10. AOT：不做目标
+
+**NativeAOT 与裁剪不是本框架的目标。** 需要 AOT 的场景请直接使用其它 DI 方案。
+
+理由：本框架的核心价值是「扫描程序集 + 反射装配」，这两件事与裁剪天然对立——裁剪器看不到反射发现的类型，会把这些类型删掉；`Assembly.GetTypes`、`MakeGenericType`、`DispatchProxy` 在 NativeAOT 下都会失败。若为 AOT 付代价，要么放弃扫描（对「重量级开发」场景是倒退），要么在几百处打 `UnconditionalSuppressMessage` 并在运行期用守卫把功能关掉（代码噪音大且不可验证）。
+
+因此：
+
+- 不设 `IsAotCompatible` / `IsTrimmable`，不启用 AOT/裁剪分析器。
+- 不写 `UnconditionalSuppressMessage`、`RequiresUnreferencedCode`、`RequiresDynamicCode`。
+- 不为 AOT 设计「降级模式」（表达式能力位、代理 no-op 之类的运行期开关不为此存在）。
+- `NullProxyFactory` 仍保留，但定位是「手动指定时不代理」，不是 AOT 自动降级。
+- `docs/aot.md` 不再维护。
+
+若将来确实需要 AOT，正确方向是编译期源码生成器（生成注册清单与静态代理），那是独立的大工程，不在当前路线图内。

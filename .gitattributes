@@ -1,0 +1,13 @@
+# 统一行尾，避免 Windows 工作区与 CI 之间产生无意义差异
+* text=auto eol=crlf
+
+.gitattributes text eol=lf
+.gitignore text eol=lf
+
+*.cs text eol=crlf
+*.csproj text eol=crlf
+*.sln text eol=crlf
+*.props text eol=crlf
+*.md text eol=lf
+*.yml text eol=lf
+*.json text eol=lf

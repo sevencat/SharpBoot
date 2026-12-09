@@ -1,0 +1,505 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using SharpBoot.Abstractions;
+using SharpBoot.Metadata;
+
+namespace SharpBoot.Engine;
+
+/// <summary>
+/// 默认激活器：按 <see cref="ComponentDescriptor"/> 完成构造、成员注入与注入方法调用。
+/// </summary>
+/// <remarks>
+/// <para>
+/// 循环依赖策略（docs/decisions.md §5.3）：<b>不支持循环依赖</b>，包括属性/字段注入形成的环。
+/// 检测到环时抛出 <see cref="CircularDependencyException"/> 并给出完整链路。
+/// 需要打破环时用 <c>[Lazy]</c> 或 <c>ObjectFactory&lt;T&gt;</c>，或改为由调用方按需获取。
+/// </para>
+/// <para>
+/// 生命周期回调（<c>[PostConstruct]</c>/<c>InitMethod</c>）与代理替换由生命周期任务负责，
+/// 本类只保证「构造 + 注入」完成。
+/// </para>
+/// </remarks>
+public sealed class DefaultBeanActivator : IBeanActivator
+{
+    private static readonly AsyncLocal<ActivationState?> State = new();
+
+    private readonly IPropertyResolver _propertyResolver;
+    private readonly ISharpBootDiagnostics? _diagnostics;
+
+    /// <summary>创建实例。</summary>
+    /// <param name="propertyResolver">配置值解析器。</param>
+    /// <param name="diagnostics">可选诊断输出。</param>
+    public DefaultBeanActivator(IPropertyResolver propertyResolver, ISharpBootDiagnostics? diagnostics = null)
+    {
+        ArgumentNullException.ThrowIfNull(propertyResolver);
+        _propertyResolver = propertyResolver;
+        _diagnostics = diagnostics;
+    }
+
+    /// <inheritdoc />
+    /// <exception cref="ActivationException">注册缺少组件元数据。</exception>
+    /// <exception cref="CircularDependencyException">存在构造器循环依赖。</exception>
+    /// <exception cref="InjectionException">注入失败且成员为必填。</exception>
+    public object Activate(BeanRegistration registration, IActivationContext context)
+    {
+        ArgumentNullException.ThrowIfNull(registration);
+        ArgumentNullException.ThrowIfNull(context);
+
+        var descriptor = registration.Descriptor
+            ?? throw new ActivationException(
+                $"注册 {registration} 未携带组件元数据，无法执行注入；请通过引擎的扫描结果注册，"
+                + "或为该注册提供工厂方法。");
+
+        var state = State.Value ??= new ActivationState();
+        var type = descriptor.ImplementationType;
+
+        if (state.Frames.Contains(type))
+        {
+            var chain = state.Frames
+                .SkipWhile(frame => frame != type)
+                .Select(static frame => frame.Name)
+                .Append(type.Name);
+            throw new CircularDependencyException(chain);
+        }
+
+        state.Frames.Add(type);
+        try
+        {
+            var instance = CreateInstance(descriptor, context);
+            InjectMembers(descriptor, instance, context);
+            InvokeInjectionMethods(descriptor, instance, context);
+            return instance;
+        }
+        finally
+        {
+            state.Frames.RemoveAt(state.Frames.Count - 1);
+            if (state.Frames.Count == 0)
+            {
+                State.Value = null;
+            }
+        }
+    }
+
+    private object CreateInstance(ComponentDescriptor descriptor, IActivationContext context)
+    {
+        if (descriptor.FactoryMethod is not null)
+        {
+            return InvokeFactoryMethod(descriptor, context);
+        }
+
+        var constructor = descriptor.Constructor ?? SelectConstructor(descriptor.ImplementationType);
+        var parameters = constructor.GetParameters();
+        var arguments = new object?[parameters.Length];
+
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            var parameter = parameters[i];
+            var point = descriptor.InjectionPoints.FirstOrDefault(
+                p => p.Kind == InjectionKind.ConstructorParameter && ReferenceEquals(p.Parameter, parameter));
+
+            arguments[i] = point is null
+                ? ResolveByType(parameter.ParameterType, parameter, null, descriptor, context)
+                : ResolveValue(point, context);
+        }
+
+        try
+        {
+            return constructor.Invoke(arguments);
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            throw new ActivationException(
+                $"创建 {descriptor.ImplementationType.FullName} 时构造器抛出异常：{ex.InnerException.Message}",
+                ex.InnerException);
+        }
+    }
+
+    private object InvokeFactoryMethod(ComponentDescriptor descriptor, IActivationContext context)
+    {
+        var method = descriptor.FactoryMethod!;
+        var declaringType = descriptor.FactoryDeclaringType
+            ?? throw new ActivationException($"@Bean 方法 {method.Name} 缺少所属配置类型。");
+
+        var owner = context.ResolveOptional(ServiceKey.Of(declaringType))
+            ?? throw new ActivationException(
+                $"@Bean 方法 {method.Name} 所属的配置类型 {declaringType.FullName} 未注册，"
+                + "请确保该配置类本身也被扫描到。");
+
+        var parameters = method.GetParameters();
+        var arguments = new object?[parameters.Length];
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            arguments[i] = ResolveByType(parameters[i].ParameterType, parameters[i], null, descriptor, context);
+        }
+
+        try
+        {
+            var result = method.Invoke(owner, arguments);
+            return UnwrapAwaitable(result, method.Name);
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            throw new ActivationException(
+                $"调用 @Bean 方法 {declaringType.Name}.{method.Name} 时抛出异常：{ex.InnerException.Message}",
+                ex.InnerException);
+        }
+    }
+
+    private object UnwrapAwaitable(object? result, string methodName)
+    {
+        if (result is null)
+        {
+            throw new ActivationException($"@Bean 方法 {methodName} 返回 null，容器不允许注册 null 实例。");
+        }
+
+        var type = result.GetType();
+        if (!type.IsGenericType)
+        {
+            if (result is Task task)
+            {
+                task.GetAwaiter().GetResult();
+                throw new ActivationException(
+                    $"@Bean 方法 {methodName} 返回非泛型 Task，无法作为 Bean；请改为同步返回或 Task<T>。");
+            }
+
+            return result;
+        }
+
+        var definition = type.GetGenericTypeDefinition();
+        if (definition != typeof(Task<>) && definition != typeof(ValueTask<>))
+        {
+            return result;
+        }
+
+        // 同步等待：激活本身是同步路径，异步工厂的等待在这里收敛。
+        object? value;
+        if (definition == typeof(Task<>))
+        {
+            value = type.GetProperty("Result")!.GetValue(result);
+        }
+        else
+        {
+            var asTask = type.GetMethod("AsTask")!.Invoke(result, null)!;
+            value = asTask.GetType().GetProperty("Result")!.GetValue(asTask);
+        }
+
+        return value ?? throw new ActivationException($"@Bean 方法 {methodName} 的异步结果为空。");
+    }
+
+    private void InjectMembers(ComponentDescriptor descriptor, object instance, IActivationContext context)
+    {
+        foreach (var point in descriptor.InjectionPoints)
+        {
+            switch (point.Kind)
+            {
+                case InjectionKind.Property:
+                case InjectionKind.Field:
+                    SetMemberValue(point, instance, ResolveValue(point, context));
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    private void InvokeInjectionMethods(ComponentDescriptor descriptor, object instance, IActivationContext context)
+    {
+        foreach (var autowired in descriptor.AutowiredMethods)
+        {
+            var parameters = autowired.Method.GetParameters();
+            var arguments = new object?[parameters.Length];
+            for (var i = 0; i < parameters.Length; i++)
+            {
+                arguments[i] = i < autowired.Parameters.Count
+                    ? ResolveValue(autowired.Parameters[i], context)
+                    : ResolveByType(parameters[i].ParameterType, parameters[i], null, descriptor, context);
+            }
+
+            try
+            {
+                var result = autowired.Method.Invoke(instance, arguments);
+                if (result is Task task)
+                {
+                    task.GetAwaiter().GetResult();
+                }
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is not null)
+            {
+                throw new InjectionException(
+                    $"[Autowired] 方法 {descriptor.ImplementationType.Name}.{autowired.Method.Name} 抛出异常："
+                    + ex.InnerException.Message,
+                    ex.InnerException);
+            }
+        }
+    }
+
+    private static void SetMemberValue(InjectionPoint point, object instance, object? value)
+    {
+        switch (point.Member)
+        {
+            case PropertyInfo property:
+                property.SetValue(instance, value);
+                break;
+            case FieldInfo field:
+                field.SetValue(instance, value);
+                break;
+            default:
+                throw new InjectionException($"不支持的注入成员类型：{point.Member.MemberType}。");
+        }
+    }
+
+    private object? ResolveValue(InjectionPoint point, IActivationContext context)
+    {
+        if (point.ValueText is not null)
+        {
+            return ResolveConfigurationValue(point);
+        }
+
+        return ResolveByType(
+            point.TargetType,
+            point.Parameter,
+            point.Qualifier,
+            descriptor: null,
+            context,
+            point.Required,
+            point.DisplayName);
+    }
+
+    private object? ResolveConfigurationValue(InjectionPoint point)
+    {
+        try
+        {
+            var value = _propertyResolver.Resolve(point.ValueText!, point.TargetType, point.DisplayName);
+            return value ?? point.ValueDefault ?? DefaultFor(point.TargetType);
+        }
+        catch (Exception ex) when (ex is InjectionException or NotSupportedException)
+        {
+            if (point.Required)
+            {
+                throw;
+            }
+
+            _diagnostics?.Write(new SharpBootDiagnostic
+            {
+                Level = SharpBootDiagnosticLevel.Warning,
+                Code = DiagnosticCodes.ConditionNotMatched,
+                Message = $"{point.DisplayName} 的配置 '{point.ValueText}' 解析失败，已使用缺省值：{ex.Message}",
+                Source = point.TargetType,
+            });
+
+            return point.ValueDefault ?? DefaultFor(point.TargetType);
+        }
+    }
+
+    private object? ResolveByType(
+        Type targetType,
+        ParameterInfo? parameter,
+        string? qualifier,
+        ComponentDescriptor? descriptor,
+        IActivationContext context,
+        bool required = true,
+        string? displayName = null)
+    {
+        var name = displayName ?? $"{descriptor?.DisplayName ?? "参数"}.{parameter?.Name ?? targetType.Name}";
+
+        // Lazy<T>：延迟到首次访问再解析，可用来打破构造器环的替代方案。
+        if (targetType.IsGenericType && targetType.GetGenericTypeDefinition() == typeof(Lazy<>))
+        {
+            var inner = targetType.GetGenericArguments()[0];
+            return CreateLazy(inner, qualifier, context, name);
+        }
+
+        // ObjectFactory<T>：语义同 Lazy，但每次访问都重新解析，且允许失败。
+        if (targetType.IsGenericType && targetType.GetGenericTypeDefinition() == typeof(ObjectFactory<>))
+        {
+            var inner = targetType.GetGenericArguments()[0];
+            return CreateObjectFactory(inner, qualifier, context, name);
+        }
+
+        // IEnumerable<T>：拿到该服务的全部注册。
+        if (targetType.IsGenericType && targetType.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+        {
+            var inner = targetType.GetGenericArguments()[0];
+            return CreateSequence(inner, context);
+        }
+
+        // 无名称限定时先检查候选数量：多个候选属于歧义，需按 [Primary] 或报错处理，
+        // 不能像 Autofac 那样静默返回最后一个注册。
+        object? instance;
+        if (qualifier is null)
+        {
+            var candidates = context.Container.CountRegistrations(targetType);
+            if (candidates > 1)
+            {
+                instance = context.ResolveOptional(ServiceKey.Of(targetType, ServiceKey.PrimaryName));
+                if (instance is not null)
+                {
+                    return instance;
+                }
+
+                if (parameter?.HasDefaultValue == true)
+                {
+                    return parameter.DefaultValue;
+                }
+
+                if (!required)
+                {
+                    return DefaultFor(targetType);
+                }
+
+                var names = context.Container.ResolveAll(targetType)
+                    .Select(static candidate => candidate.GetType().Name)
+                    .Distinct();
+                throw new InjectionException(
+                    $"{name} 无法注入：{KeyText(targetType)} 有 {candidates} 个候选"
+                    + $"（{string.Join(", ", names)}），且没有 [Primary]。"
+                    + "请用 [Qualifier] 指定名称，或给其中之一标注 [Primary]。");
+            }
+
+            instance = candidates == 0 ? null : context.ResolveOptional(ServiceKey.Of(targetType));
+        }
+        else
+        {
+            instance = context.ResolveOptional(ServiceKey.Of(targetType, qualifier));
+        }
+
+        if (instance is not null)
+        {
+            return instance;
+        }
+
+        if (parameter?.HasDefaultValue == true)
+        {
+            return parameter.DefaultValue;
+        }
+
+        if (!required)
+        {
+            return DefaultFor(targetType);
+        }
+
+        var qualifierHint = qualifier is null ? string.Empty : $"（名称限定：{qualifier}）";
+        throw new InjectionException(
+            $"{name} 无法注入：容器中没有 {KeyText(targetType)}{qualifierHint} 的注册，"
+            + "且该注入点要求必填。请检查扫描范围或改为 [Autowired(Required = false)]。");
+    }
+
+    private static string KeyText(Type type) => type.FullName ?? type.Name;
+
+    private static object CreateLazy(Type inner, string? qualifier, IActivationContext context, string name)
+    {
+        var factory = typeof(DefaultBeanActivator)
+            .GetMethod(nameof(CreateLazyCore), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(inner);
+
+        return factory.Invoke(null, [context, qualifier, name])
+            ?? throw new InjectionException($"{name} 的 Lazy<{inner.Name}> 创建失败。");
+    }
+
+    private static Lazy<T> CreateLazyCore<T>(IActivationContext context, string? qualifier, string name)
+        => new(() => ResolveRequired<T>(context, qualifier, name), LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static object CreateObjectFactory(Type inner, string? qualifier, IActivationContext context, string name)
+    {
+        var factory = typeof(DefaultBeanActivator)
+            .GetMethod(nameof(CreateObjectFactoryCore), BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(inner);
+
+        return factory.Invoke(null, [context, qualifier])
+            ?? throw new InjectionException($"{name} 的 ObjectFactory<{inner.Name}> 创建失败。");
+    }
+
+    private static object CreateObjectFactoryCore<T>(IActivationContext context, string? qualifier)
+        => new ActivationObjectFactory<T>(context, qualifier);
+
+    private static object CreateSequence(Type inner, IActivationContext context)
+    {
+        var all = context.Container.ResolveAll(inner);
+        var array = Array.CreateInstance(inner, all.Count);
+        for (var i = 0; i < all.Count; i++)
+        {
+            array.SetValue(all[i], i);
+        }
+
+        return array;
+    }
+
+    private static T ResolveRequired<T>(IActivationContext context, string? qualifier, string name)
+    {
+        if (qualifier is not null)
+        {
+            var named = context.ResolveOptional(ServiceKey.Of(typeof(T), qualifier));
+            if (named is not null)
+            {
+                return (T)named;
+            }
+        }
+
+        var instance = context.ResolveOptional(ServiceKey.Of<T>());
+        return instance is null
+            ? throw new InjectionException($"{name} 延迟解析 {typeof(T).FullName} 失败：没有对应注册。")
+            : (T)instance;
+    }
+
+    private static object? DefaultFor(Type type)
+        => type.IsValueType && Nullable.GetUnderlyingType(type) is null
+            ? RuntimeHelpers.GetUninitializedObject(type)
+            : null;
+
+    private static ConstructorInfo SelectConstructor(Type type)
+    {
+        var constructors = type.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
+        if (constructors.Length == 0)
+        {
+            throw new ActivationException(
+                $"类型 {type.FullName} 没有公开构造器；请改用 @Bean 工厂方法注册。");
+        }
+
+        var marked = constructors
+            .Where(static c => c.GetCustomAttribute<Attributes.AutowiredAttribute>(false) is not null)
+            .ToArray();
+        if (marked.Length > 1)
+        {
+            throw new ActivationException(
+                $"类型 {type.FullName} 有 {marked.Length} 个 [Autowired] 构造器，只能有一个。");
+        }
+
+        return marked.Length == 1
+            ? marked[0]
+            : constructors.OrderByDescending(static c => c.GetParameters().Length).First();
+    }
+
+    private sealed class ActivationState
+    {
+        public List<Type> Frames { get; } = [];
+    }
+
+    /// <summary><see cref="ObjectFactory{T}"/> 的实现。</summary>
+    private sealed class ActivationObjectFactory<T> : ObjectFactory<T>
+    {
+        private readonly IActivationContext _context;
+        private readonly string? _qualifier;
+
+        internal ActivationObjectFactory(IActivationContext context, string? qualifier)
+        {
+            _context = context;
+            _qualifier = qualifier;
+        }
+
+        /// <inheritdoc />
+        public override T GetObject()
+            => ResolveRequired<T>(_context, _qualifier, $"ObjectFactory<{typeof(T).Name}>");
+
+        /// <inheritdoc />
+        public override bool TryGetObject(out T? value)
+        {
+            var instance = _qualifier is null
+                ? _context.ResolveOptional(ServiceKey.Of<T>())
+                : _context.ResolveOptional(ServiceKey.Of(typeof(T), _qualifier))
+                    ?? _context.ResolveOptional(ServiceKey.Of<T>());
+
+            value = instance is null ? default : (T)instance;
+            return instance is not null;
+        }
+    }
+}
