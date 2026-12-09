@@ -35,6 +35,24 @@ public interface IContainer : IDisposable, IAsyncDisposable
     /// <returns>实例列表；没有注册时为空列表。</returns>
     IReadOnlyList<object> ResolveAll(Type serviceType);
 
+    /// <summary>
+    /// 按「Bean 名称 → 实例」解析指定服务类型的全部**具名**注册。
+    /// </summary>
+    /// <param name="serviceType">服务类型。</param>
+    /// <returns>名称到实例的映射；没有具名注册时为空字典。</returns>
+    /// <remarks>
+    /// <para>
+    /// 对应 Spring 的 <c>Map&lt;String, T&gt;</c> 注入。键是 Bean 名：<c>[Service("alipay")]</c> 用
+    /// <c>alipay</c>，未显式命名时用引擎推导的名称（类型名首字母小写）。
+    /// </para>
+    /// <para>
+    /// 只包含**具名**注册：无名键（按类型解析用）与 <c>[Primary]</c> 的专用键都不会出现在结果里。
+    /// 同一实现同时有无名键与名称键时，这里返回的是名称键对应的那一份——与集合解析（只收无名键）
+    /// 恰好互补，两者都能拿到，但语义不同。
+    /// </para>
+    /// </remarks>
+    IReadOnlyDictionary<string, object> ResolveAllNamed(Type serviceType);
+
     /// <summary>判断服务是否已注册。</summary>
     /// <param name="key">服务键。</param>
     /// <returns>已注册返回 <see langword="true"/>。</returns>

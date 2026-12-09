@@ -5,9 +5,13 @@
     <AssemblyName>SharpBoot.Host</AssemblyName>
     <RootNamespace>SharpBoot.Host</RootNamespace>
     <PackageId>Sevencat.SharpBoot.Host</PackageId>
-    <Description>SharpBoot 的宿主桥接包：把 IServiceCollection 映射成 SharpBoot 注册、把 SharpBoot 容器包装成 IServiceProvider，供 Generic Host 与 ASP.NET Core 使用。不依赖任何容器厂商包。</Description>
+    <Description>SharpBoot 的宿主桥接层（源码基础，不单独发布）。已合并进 Sevencat.SharpBoot.Autofac.Host / .DryIoc.Host。</Description>
     <PackageTags>spring;ioc;di;host;generic-host;aspnetcore</PackageTags>
-    <IsPackable>true</IsPackable>
+    <!--
+      不单独发布：本包的内容已由 ILRepack 合并进两个宿主合成包。
+      保留项目是为了让合并有明确的源码边界，也让单元测试能直接引用。
+    -->
+    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>

@@ -33,6 +33,7 @@ internal sealed class DryIocContainerView : IContainer
 
     /// <inheritdoc />
     /// <exception cref="ActivationException">创建失败；已从容器异常中解包出引擎异常。</exception>
+    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object Resolve(ServiceKey key)
     {
         // DryIoc 的集合包装器会把命名注册一并收进来，而 Autofac 只收无名注册。
@@ -48,6 +49,11 @@ internal sealed class DryIocContainerView : IContainer
             return CreateSequence(key.ServiceType.GetElementType()!);
         }
 
+        if (key.Name is null)
+        {
+            DryIocScopedGuard.ThrowIfRootScoped(_context, key.ServiceType, _index);
+        }
+
         try
         {
             return _context.Resolve(key.ServiceType, key.Name, IfUnresolved.Throw);
@@ -60,6 +66,7 @@ internal sealed class DryIocContainerView : IContainer
     }
 
     /// <inheritdoc />
+    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object? ResolveOptional(ServiceKey key)
     {
         if (key.Name is null && !_index.Contains(key) && TryGetSequenceElement(key.ServiceType, out var elementType))
@@ -70,6 +77,13 @@ internal sealed class DryIocContainerView : IContainer
         if (IsUnregisteredArray(key))
         {
             return CreateSequence(key.ServiceType.GetElementType()!);
+        }
+
+        // ReturnDefault 不会抛 NoCurrentScope，而是静默返回 null；
+        // 注入路径大量用它，因此必须前置拦截，否则会退化成「注入 null」。
+        if (key.Name is null)
+        {
+            DryIocScopedGuard.ThrowIfRootScoped(_context, key.ServiceType, _index);
         }
 
         try
@@ -139,6 +153,24 @@ internal sealed class DryIocContainerView : IContainer
         }
 
         return items;
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyDictionary<string, object> ResolveAllNamed(Type serviceType)
+    {
+        ArgumentNullException.ThrowIfNull(serviceType);
+
+        var result = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var name in _index.Names(serviceType))
+        {
+            var instance = _context.Resolve(serviceType, name, IfUnresolved.ReturnDefault);
+            if (instance is not null)
+            {
+                result[name] = instance;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>判断类型是否为 <c>IEnumerable&lt;T&gt;</c>，并取出元素类型。</summary>
@@ -226,7 +258,7 @@ internal sealed class DryIocContainerView : IContainer
     }
 
     /// <summary>把 DryIoc 的异常翻译成我们的异常族。</summary>
-    private static Exception TranslateContainerException(ServiceKey key, ContainerException exception)
+    internal static Exception TranslateContainerException(ServiceKey key, ContainerException exception)
     {
         // DryIoc 用错误码而不是消息文本来标识失败原因，按码判断比匹配消息稳。
         if (exception.Error == Error.RecursiveDependencyDetected)
@@ -234,6 +266,18 @@ internal sealed class DryIocContainerView : IContainer
             return new CircularDependencyException(
                 $"检测到循环依赖（{key}）。本框架不支持循环依赖，"
                 + "请改用 [Lazy]、ObjectFactory<T> 或重构依赖方向。", exception);
+        }
+
+        // DryIoc 本来就会拒绝从根容器解析 Scoped（不像 Autofac 那样静默退化），
+        // 这里只把错误码翻译成可操作的消息，使两个后端的提示一致。
+        if (exception.Error == Error.NoCurrentScope)
+        {
+            return new InjectionException(
+                $"{key.ServiceType.Name} 是 Scoped 服务，必须从 IServiceScope 解析，不能从根容器解析。"
+                + "请用 container.CreateScope() 取得作用域后再解析"
+                + "（Web 场景下每个请求就是一个作用域，使用 AddScoped 注册即可）。"
+                + "把 Scoped 服务注入到单例同样会触发本错误——那会把它的生命周期错误地延长到整个应用。",
+                exception);
         }
 
         return exception;

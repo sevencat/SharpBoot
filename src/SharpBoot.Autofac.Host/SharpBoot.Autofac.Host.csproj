@@ -1,0 +1,71 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <AssemblyName>SharpBoot.Autofac.Host</AssemblyName>
+    <RootNamespace>SharpBoot.Autofac.Host</RootNamespace>
+    <PackageId>Sevencat.SharpBoot.Autofac.Host</PackageId>
+    <Description>SharpBoot 的 Autofac + 宿主合成包：一个 dll 内含 Autofac 后端（内部化）与 Generic Host / ASP.NET Core 桥接。Web 项目引用本包与 Sevencat.SharpBoot 即可，无需再装 Autofac 后端包。</Description>
+    <PackageTags>spring;ioc;di;aop;autofac;host;generic-host;aspnetcore</PackageTags>
+    <IsPackable>true</IsPackable>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+
+    <EmbeddedBackendVersion>9.3.5</EmbeddedBackendVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 门面是公开依赖：用户安装本包时应当自动带入 Sevencat.SharpBoot。
+         配置适配层现在也在门面里，因此本包不需再关心 IConfiguration 适配。 -->
+    <ProjectReference Include="..\SharpBoot\SharpBoot.csproj" />
+
+    <!-- Autofac 不流向父项目，也不会被复制到输出目录：由 ILRepack 从 NuGet 缓存取原件合并。 -->
+    <PackageReference Include="Autofac" Version="$(EmbeddedBackendVersion)" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!--
+    宿主桥接需要 DI 抽象。它是公共契约（IServiceProvider / IServiceCollection），
+    必须与宿主保持同一类型标识，所以作为普通包依赖传递而不是合并。
+  -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      后端与宿主桥接都以「源码链接」方式编入，而不是用 ILRepack 合并它们的 dll：
+      合并自家 dll 会触发 ILRepack 自行解析外部引用，实测把 net8.0 产物的
+      System.Diagnostics.DiagnosticSource 引用改成了 10.0.0.0（消费方 MSB3277）；
+      源码链接后所有引用由 csc 按本项目目标框架生成，只有一个外部 dll（Autofac）参与合并。
+
+      配置适配层不再链接：它已编译进门面包 SharpBoot.dll。
+    -->
+    <Compile Include="..\SharpBoot.Autofac\*.cs" Link="Autofac\%(Filename)%(Extension)" />
+    <Compile Include="..\SharpBoot.Host\*.cs" Link="Host\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- 把 Autofac 的内部化副本合并进本程序集，产物仍是单 dll。 -->
+  <Target
+    Name="MergeEmbeddedBackend"
+    AfterTargets="Build"
+    Condition="'$(TargetFramework)' != ''">
+
+    <PropertyGroup>
+      <_BackendDir>$([System.IO.Path]::Combine('$(NuGetPackageRoot)', 'autofac', '$(EmbeddedBackendVersion)', 'lib', '$(TargetFramework)'))</_BackendDir>
+      <_EmbeddedBackendPath>$([System.IO.Path]::Combine('$(_BackendDir)', 'Autofac.dll'))</_EmbeddedBackendPath>
+    </PropertyGroup>
+
+    <Error Condition="!Exists('$(_EmbeddedBackendPath)')" Text="找不到 Autofac 程序集：$(_EmbeddedBackendPath)。请先还原包。" />
+    <Error Condition="'@(IntermediateAssembly)' == ''" Text="拿不到 csc 的中间输出 @(IntermediateAssembly)，无法合并。" />
+
+    <Exec
+      WorkingDirectory="$(MSBuildProjectDirectory)"
+      Command="dotnet ilrepack /out:&quot;$(TargetPath)&quot; /internalize /parallel /xmldocs /lib:&quot;$(_BackendDir)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; &quot;$(_EmbeddedBackendPath)&quot;" />
+
+    <Message Importance="high" Text="已内嵌 Autofac $(EmbeddedBackendVersion) 到 $(AssemblyName).dll" />
+  </Target>
+
+</Project>

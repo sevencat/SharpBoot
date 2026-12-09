@@ -33,7 +33,8 @@ public sealed class BindingResult
 /// </para>
 /// <list type="bullet">
 /// <item>属性名与配置键按 <c>:</c> 分段匹配，大小写不敏感；<c>storage.retry-count</c> 与
-/// <c>Storage:RetryCount</c> 指向同一属性（忽略分隔符差异）。</item>
+/// <c>Storage:RetryCount</c> 指向同一属性——连字符与下划线的差异由配置视图层归一化，
+/// 绑定器本身不重复实现该规则。</item>
 /// <item>嵌套对象递归绑定；集合按「键序号」或「逗号分隔字符串」两种写法都接受。</item>
 /// <item>配置中缺失的属性保留类型默认值，不报错——这与 Spring 的宽松绑定一致。</item>
 /// <item>构造器绑定（标了 <c>[ConstructorBinding]</c>）时参数名对应配置键。</item>

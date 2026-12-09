@@ -1,0 +1,61 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <AssemblyName>SharpBoot.DryIoc.Host</AssemblyName>
+    <RootNamespace>SharpBoot.DryIoc.Host</RootNamespace>
+    <PackageId>Sevencat.SharpBoot.DryIoc.Host</PackageId>
+    <Description>SharpBoot 的 DryIoc + 宿主合成包：一个 dll 内含 DryIoc 后端（源码内嵌）与 Generic Host / ASP.NET Core 桥接。Web 项目引用本包与 Sevencat.SharpBoot 即可，无需再装 DryIoc 后端包。</Description>
+    <PackageTags>spring;ioc;di;aop;dryioc;host;generic-host;aspnetcore</PackageTags>
+    <IsPackable>true</IsPackable>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 门面是公开依赖：配置适配层也在门面里。 -->
+    <ProjectReference Include="..\SharpBoot\SharpBoot.csproj" />
+  </ItemGroup>
+
+  <!--
+    宿主桥接需要 DI 抽象。它是公共契约（IServiceProvider / IServiceCollection），
+    必须与宿主保持同一类型标识，所以作为普通包依赖传递而不是合并。
+  -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      后端（含 DryIoc 的 ThirdParty 源码）与宿主桥接都以「源码链接」方式编入。
+      DryIoc 本身是源码内嵌、public 类型早已 internal，所以本包不需要任何 ILRepack 步骤。
+
+      用 **\*.cs 是因为后端源码分成两级目录（根目录 + ThirdParty\DryIoc\）；
+      必须显式排除 obj/bin：MSBuild 的默认排除只作用于本项目目录，
+      通配符链接会把对方的 obj\...AssemblyInfo.cs 也编进来，导致特性重复（CS0579）。
+
+      配置适配层不再链接：它已编译进门面包 SharpBoot.dll。
+    -->
+    <Compile Include="..\SharpBoot.DryIoc\**\*.cs"
+             Exclude="..\SharpBoot.DryIoc\obj\**\*.cs;..\SharpBoot.DryIoc\bin\**\*.cs"
+             Link="DryIoc\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\SharpBoot.Host\*.cs" Link="Host\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <!-- 与 SharpBoot.DryIoc 一致：第三方源码需要放宽告警。 -->
+    <NoWarn>$(NoWarn);CS1591;CS0618;CS0649;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 与后端包一致：随包附带 DryIoc 的 MIT 许可。 -->
+    <None Include="..\SharpBoot.DryIoc\ThirdParty\DryIoc\LICENSE.txt"
+          Pack="true"
+          PackagePath="third-party\DryIoc-LICENSE.txt"
+          Visible="false" />
+  </ItemGroup>
+
+</Project>

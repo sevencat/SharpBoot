@@ -5,7 +5,7 @@
     <AssemblyName>SharpBoot.Autofac</AssemblyName>
     <RootNamespace>SharpBoot.Autofac</RootNamespace>
     <PackageId>Sevencat.SharpBoot.Autofac</PackageId>
-    <Description>SharpBoot 的 Autofac 后端实现。容器程序集以 ILRepack 内部化内嵌，对外不暴露任何 Autofac 类型。</Description>
+    <Description>SharpBoot 的 Autofac 后端：Autofac 以 ILRepack 内部化内嵌，对外不暴露任何 Autofac 类型。配置适配层位于门面包 Sevencat.SharpBoot。</Description>
     <PackageTags>spring;ioc;di;aop;autofac</PackageTags>
     <IsPackable>true</IsPackable>
 
@@ -28,6 +28,11 @@
          ILRepack 直接从 NuGet 缓存取原 DLL，bin 里只留合并后的单个文件。 -->
     <PackageReference Include="Autofac" Version="$(EmbeddedBackendVersion)" PrivateAssets="all" />
   </ItemGroup>
+
+  <!--
+    后端本身不需要任何 Microsoft.Extensions.* 依赖：配置适配层已经移进门面包，
+    本包只负责把 Autofac 映射到 SharpBoot 的容器后端契约。
+  -->
 
   <Target Name="WarnNotEmbedding" BeforeTargets="Pack" Condition="'$(EmbedBackend)' != 'true'">
     <Warning Text="EmbedBackend=false：$(PackageId) 将声明对 Autofac 的常规依赖，不再内嵌。" />

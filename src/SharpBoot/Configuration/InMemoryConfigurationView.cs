@@ -7,16 +7,18 @@ namespace SharpBoot.Configuration;
 /// </summary>
 /// <remarks>
 /// <para>
-/// 键同时接受 <c>:</c> 与 <c>.</c> 作为分隔符，读取时先归一化为 <c>:</c> 再查找，
-/// 因此 <c>app.name</c>、<c>app:name</c>、<c>app__name</c> 都能命中同一项。
+/// 键同时接受 <c>:</c>、<c>.</c> 与 <c>__</c> 作为层级分隔符，因此
+/// <c>app.name</c>、<c>app:name</c>、<c>app__name</c> 都能命中同一项。
 /// </para>
 /// <para>
-/// 大小写不敏感，与常见配置系统一致。
+/// 大小写不敏感，且**忽略连字符与下划线的差异**：<c>retry-count</c>、<c>retryCount</c>
+/// 与 <c>retry_count</c> 互为等价写法（对齐 Spring 的 relaxed binding）。精确写法优先。
 /// </para>
 /// </remarks>
 public sealed class InMemoryConfigurationView : IConfigurationView
 {
     private readonly Dictionary<string, string?> _values;
+    private readonly Dictionary<string, string> _looseIndex;
 
     /// <summary>创建空视图。</summary>
     public InMemoryConfigurationView()
@@ -33,7 +35,16 @@ public sealed class InMemoryConfigurationView : IConfigurationView
         _values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in values)
         {
-            _values[Normalize(pair.Key)] = pair.Value;
+            _values[ConfigurationKey.NormalizePath(pair.Key)] = pair.Value;
+        }
+
+        // 宽松索引：让 retry-count / retryCount / retry_count 指向同一项。
+        // 按 Ordinal 遍历后 TryAdd，使「同时存在多种写法」时命中的是确定的那一个，
+        // 而不是取决于调用方传入的顺序。
+        _looseIndex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in _values.Keys.OrderBy(static key => key, StringComparer.Ordinal))
+        {
+            _looseIndex.TryAdd(ConfigurationKey.ToLoose(path), path);
         }
     }
 
@@ -54,7 +65,16 @@ public sealed class InMemoryConfigurationView : IConfigurationView
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        return _values.TryGetValue(Normalize(key), out var value) ? value : null;
+        var normalized = ConfigurationKey.NormalizePath(key);
+        if (_values.TryGetValue(normalized, out var exact))
+        {
+            return exact;
+        }
+
+        // 宽松兜底：只改单词分隔风格时也能命中。
+        return _looseIndex.TryGetValue(ConfigurationKey.ToLoose(normalized), out var actual)
+            ? _values.GetValueOrDefault(actual)
+            : null;
     }
 
     /// <inheritdoc />
@@ -62,48 +82,83 @@ public sealed class InMemoryConfigurationView : IConfigurationView
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        var prefix = Normalize(key);
-        var prefixWithSeparator = prefix.Length == 0 ? string.Empty : prefix + ":";
+        var prefix = ConfigurationKey.NormalizePath(key);
         var children = new List<string>();
 
+        // 精确前缀优先。
+        var prefixWithSeparator = prefix.Length == 0 ? string.Empty : prefix + ConfigurationKey.PathSeparator;
         foreach (var candidate in _values.Keys)
         {
-            if (candidate.Length <= prefixWithSeparator.Length)
+            if (candidate.Length <= prefixWithSeparator.Length
+                || !candidate.StartsWith(prefixWithSeparator, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            if (!candidate.StartsWith(prefixWithSeparator, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
+            AddChild(children, FirstSegment(candidate[prefixWithSeparator.Length..]));
+        }
 
-            var remainder = candidate[prefixWithSeparator.Length..];
-            var separator = remainder.IndexOf(':', StringComparison.Ordinal);
-            var child = separator < 0 ? remainder : remainder[..separator];
-
-            if (!children.Contains(child, StringComparer.OrdinalIgnoreCase))
+        // 宽松兜底：父路径写成另一种风格时也要能找到子节点。
+        if (children.Count == 0 && prefix.Length > 0)
+        {
+            foreach (var candidate in _values.Keys)
             {
-                children.Add(child);
+                if (TryMatchLoosePrefix(candidate, prefix, out var remainder) && remainder.Length > 0)
+                {
+                    AddChild(children, FirstSegment(remainder));
+                }
             }
         }
 
         return children;
     }
 
-    /// <summary>
-    /// 把键归一化为以 <c>:</c> 分隔的形式。
-    /// </summary>
-    /// <param name="key">原始键。</param>
-    /// <returns>归一化结果。</returns>
-    private static string Normalize(string key)
+    private static void AddChild(List<string> children, string child)
     {
-        if (key.Length == 0)
+        if (child.Length > 0 && !children.Contains(child, StringComparer.OrdinalIgnoreCase))
         {
-            return string.Empty;
+            children.Add(child);
+        }
+    }
+
+    private static string FirstSegment(string remainder)
+    {
+        var separator = remainder.IndexOf(ConfigurationKey.PathSeparator, StringComparison.Ordinal);
+        return separator < 0 ? remainder : remainder[..separator];
+    }
+
+    /// <summary>
+    /// 判断路径是否以指定层级前缀宽松匹配，并给出余下部分的起点。
+    /// </summary>
+    /// <param name="candidate">候选路径（已归一化）。</param>
+    /// <param name="prefix">前缀（已归一化）。</param>
+    /// <param name="remainder">匹配成功时余下的路径（不含分隔符）。</param>
+    /// <returns>匹配且存在余下层级时返回 <see langword="true"/>。</returns>
+    /// <remarks>
+    /// 逐段比较而不是比较宽松化的整串：整串比较会把 <c>a:b</c> 与 <c>ab</c> 混为一谈，
+    /// 而 <c>:</c> 是层级分隔，绝不能忽略。
+    /// </remarks>
+    private static bool TryMatchLoosePrefix(string candidate, string prefix, out string remainder)
+    {
+        remainder = string.Empty;
+
+        var candidateSegments = candidate.Split(ConfigurationKey.PathSeparator);
+        var prefixSegments = prefix.Split(ConfigurationKey.PathSeparator);
+
+        if (candidateSegments.Length <= prefixSegments.Length)
+        {
+            return false;
         }
 
-        return key.Replace("__", ":", StringComparison.Ordinal)
-            .Replace('.', ':');
+        for (var i = 0; i < prefixSegments.Length; i++)
+        {
+            if (!ConfigurationKey.LooselyEquals(candidateSegments[i], prefixSegments[i]))
+            {
+                return false;
+            }
+        }
+
+        remainder = string.Join(ConfigurationKey.PathSeparator, candidateSegments[prefixSegments.Length..]);
+        return true;
     }
 }

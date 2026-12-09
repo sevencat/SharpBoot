@@ -5,7 +5,7 @@
     <AssemblyName>SharpBoot.DryIoc</AssemblyName>
     <RootNamespace>SharpBoot.DryIoc</RootNamespace>
     <PackageId>Sevencat.SharpBoot.DryIoc</PackageId>
-    <Description>SharpBoot 的 DryIoc 后端实现。DryIoc 以源码形式内嵌（public 类型已为 internal），对外不暴露任何 DryIoc 类型。</Description>
+    <Description>SharpBoot 的 DryIoc 后端实现。DryIoc 以源码形式内嵌（public 类型已为 internal），对外不暴露任何 DryIoc 类型。配置适配层位于门面包 Sevencat.SharpBoot。</Description>
     <PackageTags>spring;ioc;di;aop;dryioc</PackageTags>
     <IsPackable>true</IsPackable>
   </PropertyGroup>

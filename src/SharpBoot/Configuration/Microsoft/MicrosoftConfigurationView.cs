@@ -9,8 +9,12 @@ namespace SharpBoot.Configuration.Microsoft;
 /// <remarks>
 /// <para>
 /// 这是门面包与 <c>Microsoft.Extensions.Configuration</c> 之间唯一的桥。
-/// 键路径同时接受 <c>:</c> 与 <c>.</c>：<c>${app.name}</c> 会被翻译成 <c>app:name</c>，
+/// 键路径同时接受 <c>:</c>、<c>.</c> 与 <c>__</c>：<c>${app.name}</c> 会被翻译成 <c>app:name</c>，
 /// 因此 Spring 风格的占位符可以直接读 .NET 风格的配置。
+/// </para>
+/// <para>
+/// 还会忽略连字符与下划线的差异（<c>retry-count</c> ≡ <c>retryCount</c>），
+/// 精确写法优先。对齐 Spring 的 relaxed binding。
 /// </para>
 /// <para>
 /// 不做缓存：<see cref="IConfiguration"/> 本身支持 <c>ReloadOnChange</c>，
@@ -37,7 +41,15 @@ public sealed class MicrosoftConfigurationView : IConfigurationView
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        return _configuration[Translate(key)];
+        var translated = Translate(key);
+        var exact = _configuration[translated];
+        if (exact is not null)
+        {
+            return exact;
+        }
+
+        // 宽松兜底：逐段找真实存在的节点（IConfiguration 本身只忽略大小写）。
+        return ResolveSectionLoose(translated)?.Value;
     }
 
     /// <inheritdoc />
@@ -45,14 +57,15 @@ public sealed class MicrosoftConfigurationView : IConfigurationView
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        var children = _configuration.GetSection(Translate(key)).GetChildren();
-        var result = new List<string>();
-        foreach (var child in children)
+        var translated = Translate(key);
+        var children = _configuration.GetSection(translated).GetChildren().ToList();
+        if (children.Count > 0 || translated.Length == 0)
         {
-            result.Add(child.Key);
+            return [.. children.Select(static child => child.Key)];
         }
 
-        return result;
+        var resolved = ResolveSectionLoose(translated);
+        return resolved is null ? [] : [.. resolved.GetChildren().Select(static child => child.Key)];
     }
 
     /// <summary>
@@ -60,8 +73,32 @@ public sealed class MicrosoftConfigurationView : IConfigurationView
     /// </summary>
     /// <param name="key">原始键。</param>
     /// <returns>翻译后的键。</returns>
-    private static string Translate(string key)
-        => key.Replace("__", ":", StringComparison.Ordinal).Replace('.', ':');
+    private static string Translate(string key) => ConfigurationKey.NormalizePath(key);
+
+    /// <summary>
+    /// 逐段宽松解析：每层都接受大小写与 <c>-</c>/<c>_</c> 的差异。
+    /// </summary>
+    /// <param name="path">已翻译为 <c>:</c> 分层的路径。</param>
+    /// <returns>匹配到的配置节；任一层找不到时返回 <see langword="null"/>。</returns>
+    private IConfigurationSection? ResolveSectionLoose(string path)
+    {
+        IConfiguration current = _configuration;
+
+        foreach (var segment in path.Split(ConfigurationKey.PathSeparator))
+        {
+            var next = current.GetChildren()
+                .FirstOrDefault(child => ConfigurationKey.LooselyEquals(child.Key, segment));
+
+            if (next is null)
+            {
+                return null;
+            }
+
+            current = next;
+        }
+
+        return current as IConfigurationSection;
+    }
 }
 
 /// <summary>

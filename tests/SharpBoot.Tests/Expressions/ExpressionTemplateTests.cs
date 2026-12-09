@@ -290,6 +290,9 @@ public sealed class ExpressionSecurityTests
 
         public IReadOnlyList<object> ResolveAll(Type serviceType) => [];
 
+        public IReadOnlyDictionary<string, object> ResolveAllNamed(Type serviceType)
+            => new Dictionary<string, object>();
+
         public bool IsRegistered(ServiceKey key) => false;
 
         public int CountRegistrations(Type serviceType) => 0;

@@ -11,8 +11,10 @@
   <ItemGroup>
     <!-- 不再引用真实的 Autofac：SharpBoot.Autofac 已用 ILRepack 内嵌并 internalize。
          测试若能通过，就证明「用户只引一个包」的交付形态成立；
-         同时引用真实 Autofac 会让同一个类型标识出现两份，反而掩盖问题。 -->
-    <PackageReference Include="Microsoft.Extensions.Configuration" Version="10.0.0" />
+         同时引用真实 Autofac 会让同一个类型标识出现两份，反而掩盖问题。
+
+         两个后端可以同时引用：配置适配层与宿主桥接都已收进门面 SharpBoot.dll，
+         后端包里只剩各自的容器逻辑，类型不再重复。 -->
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
@@ -22,7 +24,6 @@
     <ProjectReference Include="..\..\src\SharpBoot\SharpBoot.csproj" />
     <ProjectReference Include="..\..\src\SharpBoot.Autofac\SharpBoot.Autofac.csproj" />
     <ProjectReference Include="..\..\src\SharpBoot.DryIoc\SharpBoot.DryIoc.csproj" />
-    <ProjectReference Include="..\..\src\SharpBoot.Configuration.Microsoft\SharpBoot.Configuration.Microsoft.csproj" />
     <ProjectReference Include="..\..\src\SharpBoot.Host\SharpBoot.Host.csproj" />
   </ItemGroup>
 

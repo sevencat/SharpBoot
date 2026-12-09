@@ -55,6 +55,27 @@ internal sealed class AopContainerView : IContainer
     }
 
     /// <inheritdoc />
+    public IReadOnlyDictionary<string, object> ResolveAllNamed(Type serviceType)
+    {
+        ArgumentNullException.ThrowIfNull(serviceType);
+
+        var named = _inner.ResolveAllNamed(serviceType);
+        if (named.Count == 0)
+        {
+            return named;
+        }
+
+        // 按名映射与集合注入一样要织入：调用方拿到的应当是代理而非裸实例。
+        var result = new Dictionary<string, object>(named.Count, StringComparer.Ordinal);
+        foreach (var pair in named)
+        {
+            result[pair.Key] = _weaver.Weave(serviceType, pair.Value);
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc />
     public bool IsRegistered(ServiceKey key) => _inner.IsRegistered(key);
 
     /// <inheritdoc />

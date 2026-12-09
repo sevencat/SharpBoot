@@ -1,24 +1,26 @@
 using SharpBoot.Abstractions;
 using SharpBoot.Configuration;
-using Microsoft.Extensions.Configuration;
 using SharpBoot.Configuration.Microsoft;
+using Microsoft.Extensions.Configuration;
 
 namespace SharpBoot.Tests.Configuration;
 
 /// <summary>
-/// 配置抽象：内存实现、Microsoft 适配器，以及「门面包不依赖任何配置库」的架构守卫。
+/// 配置抽象：内存实现、Microsoft 适配器，以及「配置适配层位于门面内」的架构守卫。
 /// </summary>
 public sealed class ConfigurationViewTests
 {
     [Fact]
-    public void 门面包不引用任何配置库()
+    public void 配置适配层位于门面包内()
     {
-        var references = typeof(IConfigurationView).Assembly
-            .GetReferencedAssemblies()
-            .Select(static name => name.Name ?? string.Empty)
-            .ToArray();
-
-        Assert.DoesNotContain(references, name => name.StartsWith("Microsoft.Extensions.Configuration", StringComparison.Ordinal));
+        // 适配层从独立包搬进门面：四个交付包内嵌它的副本会撞类型标识，
+        // 因此断言它与 IConfigurationView 同程序集（见 docs/decisions.md §6.1）。
+        Assert.Same(
+            typeof(IConfigurationView).Assembly,
+            typeof(MicrosoftConfigurationView).Assembly);
+        Assert.Same(
+            typeof(IConfigurationView).Assembly,
+            typeof(MicrosoftConfigurationSources).Assembly);
     }
 
     [Fact]

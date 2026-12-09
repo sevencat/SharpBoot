@@ -8,16 +8,35 @@
 
 ## 1. 交付形态
 
-对外只有两个包，用户的典型操作是「只装一个包」。
+对外五个包，用户的典型操作是「装两个」：门面 + 一个后端（或后端+宿主的合成包）。
+
+| 场景 | 安装 |
+|---|---|
+| 控制台 / 类库 | `Sevencat.SharpBoot` + `Sevencat.SharpBoot.Autofac`（或 `.DryIoc`） |
+| Web / Generic Host | `Sevencat.SharpBoot` + `Sevencat.SharpBoot.Autofac.Host`（或 `.DryIoc.Host`） |
 
 | NuGet 包 ID | 程序集名 | 根命名空间 | 内容 |
 |---|---|---|---|
-| `Sevencat.SharpBoot` | `SharpBoot.dll` | `SharpBoot` | 门面兼引擎，**零 NuGet 依赖** |
+| `Sevencat.SharpBoot` | `SharpBoot.dll` | `SharpBoot` | 门面兼引擎 + `Microsoft.Extensions.Configuration` 适配层 |
 | `Sevencat.SharpBoot.Autofac` | `SharpBoot.Autofac.dll` | `SharpBoot.Autofac` | Autofac 后端，ILRepack 内嵌 `Autofac.dll` |
 | `Sevencat.SharpBoot.DryIoc` | `SharpBoot.DryIoc.dll` | `SharpBoot.DryIoc` | DryIoc 后端，**源码引入**（无需 ILRepack） |
-| `Sevencat.SharpBoot.Configuration.Microsoft`（可选） | `SharpBoot.Configuration.Microsoft.dll` | `SharpBoot.Configuration.Microsoft` | `IConfiguration` → `IConfigurationView` 适配器 |
+| `Sevencat.SharpBoot.Autofac.Host` | `SharpBoot.Autofac.Host.dll` | `SharpBoot.Autofac.Host` | Autofac 后端 + 宿主桥接，合成单 dll |
+| `Sevencat.SharpBoot.DryIoc.Host` | `SharpBoot.DryIoc.Host.dll` | `SharpBoot.DryIoc.Host` | DryIoc 后端 + 宿主桥接，合成单 dll |
 
-配置适配包是**可选**的：只用内存配置或自定义配置源的项目不必引用它；用 `appsettings.json` 的项目加这一个包即可。这与「门面不绑定任何配置库」是同一件事的两面。
+**为什么配置适配层与宿主桥接不单独发包**：曾经有过
+`SharpBoot.Configuration.Microsoft` 与 `SharpBoot.Host` 两个独立包，但四个后端/宿主包
+若各自内嵌它们的副本，同一类型会出现在多个程序集里，任何同时引用两个后端的项目都会
+`CS0433`/`CS0121`。收敛方式是：
+
+- 配置适配层从独立包**搬进门面** `SharpBoot.dll`（类型只有一份，四个包共享同一引用）。
+- 宿主桥接保留项目 `src/SharpBoot.Host`（`IsPackable=false`），由两个 Host 合成包以
+  **源码链接**（`Compile Include`）编入，而不是引用它的 dll。
+
+因此**四个后端/宿主包互斥**：同一项目只能引用其中一个。需要对照测试两个后端时拆成两个项目。
+
+代价与取舍：门面不再是「零 NuGet 依赖」，需要 `Microsoft.Extensions.Configuration.*`。
+换来的是「类型唯一 + 每个包 bin 里只产生一个 dll」。类型唯一性优先于零依赖：
+后者可以被用户通过不引用配置 API 规避，前者一旦破坏就是编译期硬错误。
 
 规则：
 
@@ -27,6 +46,7 @@
 4. **公开 API 不允许出现容器类型**（`Autofac.*`、`DryIoc.*`）。这是内嵌能成立的前提，也是后端可替换的保证。用 API 审批测试守住。
 5. 实现包对容器的 `PackageReference` 必须 `PrivateAssets="all"`，否则用户会同时装到真正的 `Autofac.dll`，与内嵌副本撞类型标识。副作用是运行时资产不再复制到输出目录——这正好是我们想要的，ILRepack 直接从 NuGet 缓存取原 DLL。
 6. 保留 `-p:EmbedBackend=false` 构建开关，产出「普通依赖 Autofac」的非合并版本，供排障与需要与真实 Autofac 共存的用户使用。
+7. **不合并 `Microsoft.Extensions.*`**：`IConfiguration`、`IServiceProvider` 是宿主与用户代码共用的公共契约，合并或 internalize 会造成类型标识冲突。它们一律作为普通 NuGet 依赖传递。
 
 ### 1.1 内嵌的三个技术要点
 
@@ -106,17 +126,42 @@ SharpBoot.Engine          扫描、条件、注入、生命周期、AOP 链编�
 
 编排逻辑（扫描/注入/AOP）放在门面里，因为它只通过 `IContainerBackend` 与容器交互。换后端只需要写一个后端项目，不复制引擎。
 
-### 1.3 宿主桥接包（`Sevencat.SharpBoot.Host`）
+### 1.3 宿主桥接（`Sevencat.SharpBoot.Host`，不单独发布）
 
 `IServiceCollection` ↔ SharpBoot 的第二条入口，供 Generic Host 与 ASP.NET Core 使用。
 
-**为什么单独一个包**：宿主侧需要 `Microsoft.Extensions.DependencyInjection.Abstractions`，
-而门面承诺零 NuGet 依赖。把桥接放门面会让所有库使用者被动拖入 DI 抽象，
-也会让「门面可以脱离 Microsoft 生态使用」这个卖点失效。
+**为什么不发布独立包**：宿主桥接原本也是独立包，但四个后端/宿主包都要内嵌它，
+同一类型会出现在多个程序集里（`CS0433`）。现在的做法是保留项目
+`src/SharpBoot.Host`（`IsPackable=false`）作为源码边界，由
+`SharpBoot.Autofac.Host` / `SharpBoot.DryIoc.Host` 用 `Compile Include` 链接源码编入。
+
+**为什么宿主桥接放不进另一端（门面）**：门面已经因配置适配层依赖
+`Microsoft.Extensions.Configuration.*`；再放进 `DependencyInjection.Abstractions` 会让
+「纯类库使用者」也被拖入 DI 生态。宿主桥接只对真正用 Generic Host 的人有价值，
+所以它跟着 Host 合成包走。
 
 **不依赖任何厂商集成包**：`Autofac.Extensions.DependencyInjection` 按强名称绑定真实 Autofac，
 而我们的 Autofac 被 ILRepack 内部化，两者类型标识不同，不能混用。
 因此自写 `IServiceProviderFactory<SharpBootContainerBuilder>`，泛型参数是自家类型。
+
+**与 `AutofacServiceProviderFactory` 的关系**：是<b>替代关系</b>，不是共存关系。
+Web/控制台接入只需把
+
+```csharp
+builder.Host.UseServiceProviderFactory(new AutofacServiceProviderFactory());
+```
+
+换成
+
+```csharp
+builder.Host.UseServiceProviderFactory(
+    new SharpBootContainerBuilder()
+        .UseBackend(activator => new AutofacContainerBackend(activator)));
+```
+
+`SharpBootContainerBuilder` 自身就是工厂：宿主会先调 `CreateBuilder(services)` 再调
+`CreateServiceProvider(...)`，两次调用共享同一份配置（后端、扫描范围、模块），
+因此写在实例上的设置不会丢。
 
 **映射规则**：
 
@@ -135,6 +180,10 @@ SharpBoot.Engine          扫描、条件、注入、生命周期、AOP 链编�
   这正好符合 MS.DI「单例首次解析才创建」的语义，不需要额外开关。
 - `AddSingleton(instance)` 传入的实例由容器托管释放（Autofac 会释放工厂返回的可释放对象），
   与 MS.DI「不释放外部实例」不同。
+
+**非宿主的导入入口**：`SharpBootBuilder.ImportServiceCollection(services)`（同一套映射规则，
+以 `IocModule` 形式登记在「阶段一 A」，因此后续组件的条件装配能看到它们）。
+它适合控制台/库/测试；纯 MS.DI 项目没有任何注解组件，因此该扩展会自动放开「必须指定扫描范围」的检查。
 
 **解析语义对齐 MS.DI**：
 
@@ -315,6 +364,58 @@ Web 相关条件（`OnWebApplication`、`OnWarDeployment`、`OnResource`、`OnJa
 
 无元数据的注册（模块手工 `context.Add(...)`）由激活器退化为「按构造器创建 + 构造参数按类型解析」，不做成员注入与生命周期回调——这让 `IocModule` 能登记不参与注解体系的第三方类型。
 
+### 4.8.2 单个组件的激活顺序（原子性）
+
+**关键点：单组件的整套流程是原子的**，不是「先全部构造、再全部初始化」。
+每个组件完整走完下面七步，才轮到下一个组件（由规格测试 `DiFlowTests` 固化，双后端一致）：
+
+```
+1. 构造（先递归解析依赖——依赖会完整走完这套流程后才返回）
+2. 属性 / 字段 / [Autowired] 方法注入
+3. 所有 IBeanPostProcessor.BeforeInitialization（按 [Order] 升序）
+4. [PostConstruct]
+5. InitMethod
+6. 所有 IBeanPostProcessor.AfterInitialization（按 [Order] 升序）
+7. 就绪，返回给容器（此时才织入 AOP 代理）
+```
+
+实测序列（`Earliest` 的 Order 最小，后置处理器 A/B 的 Order 分别为 1/2）：
+
+```
+Earliest.ctor
+A.Before(Earliest) → B.Before(Earliest)     ← 全部 Before 按 Order 升序
+Earliest.PostConstruct                      ← 在全部 Before 之后、全部 After 之前
+A.After(Earliest) → B.After(Earliest)       ← 全部 After 按 Order 升序
+First.ctor                                  ← 上一个组件完全结束后才开始
+...
+StartA.Start → StartB.Start                 ← 启动钩子在全部预实例化之后
+```
+
+**推论一：依赖先完成全流程。** `Second` 依赖 `First` 时，`First.PostConstruct` 早于 `Second.ctor`，
+即构造器里拿到的依赖已经处于完全可用状态。
+
+**推论二：`[Order]` 只决定组件之间的尝试顺序，依赖会插队。** 被依赖者永远先创建，
+即使它的 `[Order]` 更大（见 §5.1）。
+
+**推论三：后置处理器按 `[Order]` 升序串联，且每个组件都会经过全部处理器**
+（处理器自己除外，避免递归）。返回值替换会传递给后续处理器。
+
+### 4.8.3 销毁顺序
+
+```
+app.Dispose()
+  → 单例按「创建顺序的逆序」逐个执行 [PreDestroy] → DestroyMethod
+  → 容器 Dispose（释放 IDisposable）
+```
+
+单个销毁回调失败只记 `SB1017`，不中断其它资源释放；重复 `Dispose()` 只执行一次。
+
+**已知缺陷**：`[PreDestroy]` / `DestroyMethod` 目前**只对单例执行**。
+根因在 `DefaultBeanActivator.Activate` 只把 `BeanLifetime.Singleton` 加入 `_managed`。
+Scoped 与原型因此只走容器的 `IDisposable.Dispose`，注解声明的销毁回调被静默跳过——
+这与 Spring（Scoped 在作用域关闭时执行 `@PreDestroy`）不一致，且因为 `Dispose` 仍在调用，
+问题容易被掩盖。修复方向与语义选择见任务 `sharpboot-272972.33`。
+
 
 ### 4.7 AOP
 
@@ -385,8 +486,10 @@ sealed class MsLogger(ILogger logger) : ISharpBootLogger
 **不支持任何形式的循环依赖**，包括构造器环与属性/字段环。
 
 - 检测到环时抛 `CircularDependencyException`，消息包含完整链路。
-- 打破环的唯一手段是 `[Lazy]` 或 `ObjectFactory<T>`：它们延迟到首次访问才解析，因此不构成激活期闭环。
-- 也可以改为由调用方按需从容器获取，而不是声明为依赖。
+- **`[Lazy]` / `ObjectFactory<T>` 不能打破构造器环**：容器在激活前就做环检测，
+  延迟包装在这个阶段还不存在。它们只能推迟「首次解析」的时机，适用于「顺序依赖」而非「循环依赖」。
+- 正确做法是重构依赖方向（提取第三方类型）、改为依赖 `IContainer` 按需解析，
+  或把双向关系拆成事件/回调。
 
 理由：属性环需要「提前暴露未完成注入的实例」。这个能力在 Spring 里由三级缓存实现，而我们的后端是 Autofac——它的解析管道在激活前就做循环检测，早于引擎的注入流程，无法插入半成品。要支持只能绕过容器管道自己造一套实例管理，等于重造容器，与「门面只做编排」的架构冲突。
 
@@ -413,7 +516,16 @@ sealed class MsLogger(ILogger logger) : ISharpBootLogger
 - `IBeanPostProcessor` 与 `IOrderedStartable` 本身也是 Bean，但后置处理器**不会处理自己**（避免递归）。
 - 启动钩子按 `Index` 升序、再按类型全名排序执行，且在预实例化之后。
 
-### 5.5 集合注入只支持 `IEnumerable<T>`
+### 5.5 集合注入与名称映射
+
+两种互补形态，对应 Spring 的 `List<T>` 与 `Map<String, T>`：
+
+| 声明 | 收哪些注册 | 结果 |
+|---|---|---|
+| `IEnumerable<T>` | 全部**无名**注册 | 元素数组（顺序 = 注册顺序） |
+| `IReadOnlyDictionary<string, T>` / `IDictionary<string, T>` / `Dictionary<string, T>` | 全部**具名**注册 | `Dictionary<string, T>`（键 = Bean 名） |
+
+**集合（`IEnumerable<T>`）**：
 
 - 唯一支持面是 `IEnumerable<T>`：按元素类型收集全部**无名**注册，顺序与注册顺序一致。
 - **无名**指没有名称键的注册。`[Service("alpha")]` 这类注册同时挂无名键与名称键，
@@ -427,15 +539,83 @@ sealed class MsLogger(ILogger logger) : ISharpBootLogger
   DryIoc 后端为每个无名服务键额外登记内部集合键，`ResolveAll` 按这些键逐项解析，
   并把未显式登记的 `T[]` 也导入同一路径（详见 §1.2「注册索引」）。
 
+**名称映射（字典）**：
+
+- 容器契约是 `IContainer.ResolveAllNamed(Type)`，两个后端各自实现：
+  Autofac 用注册期收集的服务键筛选（避开 `ComponentRegistry` 里的框架内部注册），
+  DryIoc 用注册索引里的「类型 → 名称列表」。
+- **只收具名键**：无名键（按类型解析用）与 `[Primary]` 专用键都不进结果，
+  否则同一实现会出现两次、键还是推导出来的类名。
+- 键是 Bean 名：`[Service("alipay")]` → `alipay`；未显式命名时用引擎推导名（类型名首字母小写）。
+- 注入路径与集合一样补织入：字典里的值是**代理**而非裸实例，且按目标实例记忆化，
+  因此「集合里的那份」与「映射里的那份」是同一个对象。
+- 为什么不做成「注册一个字典服务」：字典的键集合取决于注册表，而注册在容器构建前才确定；
+  在激活期按需构造既避免了时序问题，也不需要在后端里表达「聚合键」。
+
+### 5.6 容器自注入与 Scoped 根容器拦截
+
+**`IContainer` / `IServiceScope` 可注入**，等价于 Autofac 的 `ILifetimeScope` 可注入、
+Spring 的 `ApplicationContext` 可注入。
+
+实现不走后端注册，而是在两处短路：
+
+| 路径 | 处理者 |
+|---|---|
+| 注入（构造器/属性/方法） | `DefaultBeanActivator.ResolveByType` 直接返回 `context.Container` |
+| 应用层 `Resolve`/`ResolveOptional` | `SelfResolvingContainerView`（引擎最外层装饰器，`CreateScope` 也包一层） |
+
+不走注册的理由有两条，都是硬的：
+
+1. **循环**：容器必须先于容器存在，把 `IContainer` 注册进后端等于让后端构造自己。
+2. **后端不一致**：`DryIoc` 的 `Scoped` 在根容器上必然抛 `NoCurrentScope`，
+   若把这两个类型注册成 `Scoped`，根容器里的单例就注入不到；注册成 `Singleton` 又会让
+   Scoped 组件拿到根视图。
+
+语义：注入到的是**当前作用域的视图**（Scoped 组件拿到自己所在作用域，Singleton 拿到根容器）。
+`IServiceScope` 是**不拥有**作用域的包装——`Dispose` 它不会拆掉真实作用域，
+否则一个 Bean 里的 `using` 就能把整个应用的作用域拆掉。
+
+**根容器解析 Scoped 一律抛 `InjectionException`**，两个后端统一：
+
+| 后端 | 原生行为 | 拦截后 |
+|---|---|---|
+| Autofac | 静默把根容器当作用域，返回永久实例 | 抛 `InjectionException` |
+| DryIoc | `Resolve` 抛 `NoCurrentScope`；`ResolveOptional` 静默返回 `null` | 抛 `InjectionException` |
+
+必须在**四条路径**上都拦：两个后端的 `Resolve`、`ResolveOptional`，以及**激活上下文**——
+注入走的是 `IActivationContext.Resolve`，绕过了容器视图，而「单例捕获 Scoped」正是走这条路。
+Autofac 用子作用域 tag（`SharpBoot.Scope`）区分根容器；DryIoc 用 `IResolverContext.CurrentScope is null`。
+
+代价（刻意）：**单例不能依赖 Scoped 组件**。这是「明确失败优于静默半正确」的直接体现：
+半正确的单例持有 DbContext 会表现为「偶发脏数据 / 跨请求状态」，比启动期报错难排查几个数量级。
+需要「单例用到 Scoped」时改为依赖 `IContainer` 按需开作用域。
+
+### 5.7 `[Lazy]` 与 `[PostConstruct]` 的组合
+
+- `[Lazy]` 只影响**是否参与 eager 预实例化**，不改变生命周期：仍是 Singleton，仍只创建一次。
+- `[PostConstruct]` 是激活流程的一部分，因此在**首次解析时**执行，而不是启动时。
+- 顺序仍是「构造 → 注入 → 后置处理器.Before → `[PostConstruct]` → InitMethod → 后置处理器.After」。
+- 因此 `[Lazy]` + `[PostConstruct]` 的组合含义是「第一次用到时才创建并初始化」，
+  适合启动耗时长、或依赖运行期才就绪资源的组件。
+
+对照 `Autofac.Annotation`：它需要 `AutoActivate = true` 才会启动即创建（默认 transient 懒加载）；
+本项目默认 Singleton + eager，所以没有 `AutoActivate` 特性，要懒加载才写 `[Lazy]`。
+
 ## 6. 配置与表达式
 
 ### 6.1 配置源
 
-框架**不依赖任何配置库**。公开 API 只用自定义的 `IConfigurationView`（两个成员：`GetValue` + `GetChildKeys`），
-`Microsoft.Extensions.Configuration` 通过可选包 `Sevencat.SharpBoot.Configuration.Microsoft` 适配进来。
+公开 API 只用自定义的 `IConfigurationView`（两个成员：`GetValue` + `GetChildKeys`），
+`Microsoft.Extensions.Configuration` 的适配层（`MicrosoftConfigurationView`、`AddMicrosoftSources`）
+**编在门面 `SharpBoot.dll` 内**（命名空间 `SharpBoot.Configuration.Microsoft`）。
+
+适配层不再单独发包：四个后端/宿主包若各自内嵌它，同一类型会出现在多个程序集里导致 `CS0433`。
+代价是门面依赖 `Microsoft.Extensions.Configuration.*`，这是刻意接受的取舍（见 §1）。
+不引用适配层的项目仍可只用自己的配置视图：`IConfigurationView` 与门面其余部分是独立的。
 
 `[PropertySource]` 的加载是**可插拔**的：门面只维护「标识 → 加载委托」的注册表（`PropertySourceResolver.AddProvider`），
-不自己读文件。文件、内嵌资源、第三方配置系统各自由适配包注册进来；未命中特定标识时回退到 `*` 默认处理器。
+不自己读文件。文件、内嵌资源、第三方配置系统各自由对应加载器注册进来；未命中特定标识时回退到 `*` 默认处理器。
+其中 `.env` 由门面自带的零依赖解析器 `DotEnvConfigurationView` 处理（`PropertySourceResolver.AddDotEnv`）。
 
 `Order` 为 `int?`：不填时按声明顺序排列（后声明者覆盖先声明者），填了则按值升序叠加。
 来源不可用时按 `Optional` 决定是报错还是跳过。
@@ -444,7 +624,15 @@ sealed class MsLogger(ILogger logger) : ISharpBootLogger
 
 `ConfigurationBinder.Bind(view, prefix, type)` 把配置绑定到强类型对象：
 
-- 属性名与键按 `:` 分段匹配，大小写不敏感，`storage.retry-count` 与 `Storage:RetryCount` 等价。
+- 属性名与键按 `:` 分段匹配，大小写不敏感；层级分隔符 `:` / `.` / `__` 等价。
+- **键在视图层做归一化**，因此短横线与下划线也互认：`storage.retry-count`、
+  `storage.retryCount`、`storage:RETRY_COUNT` 都绑定到属性 `RetryCount`（对齐 Spring relaxed binding）。
+  - 精确写法优先；同时存在 `retry-count` 与 `retryCount` 时各命中自己，不会串。
+  - `:` 从不被忽略：`app.name` 与 `appname` 是两个不同的键。
+  - 落在 `InMemoryConfigurationView` / `MicrosoftConfigurationView` / `DotEnvConfigurationView` 三层视图里，
+    因此强类型绑定与 `[Value]` 占位符**同时**获得该能力，不需要各自实现。
+  - 环境变量层例外：它只有「按键取值」的委托、无法枚举，因此仍要求 `app.retryCount` → `APP_RETRYCOUNT`
+    这类标准转换，不做宽松兜底（与 Spring 的环境变量行为一致）。
 - 嵌套对象递归绑定；集合支持「逗号分隔标量」与「按下标组织的子节点」两种写法。
 - 缺失的属性保留类型默认值，不报错（宽松绑定）。
 - 标了 `[ConstructorBinding]` 时走构造器绑定，参数名对应配置键。
@@ -518,14 +706,14 @@ sealed class MsLogger(ILogger logger) : ISharpBootLogger
 
 ### 6.2.2 `.env` 文件
 
-`DotEnvConfigurationView` 是**门面自带、零依赖**的 dotenv 解析器：没有 Microsoft.Extensions.Configuration 也能用。
+`DotEnvConfigurationView` 是**零依赖**的 dotenv 解析器：不碰任何配置库，只做纯文本解析。
 
 - 语法：`KEY=VALUE`、`#` 注释（整行与行尾）、可选 `export` 前缀、单/双引号、
   双引号内 `\n` `\t` `\"` `\\`、值中 `${NAME}` 引用同文件先前定义的键。
 - 键查找与 `EnvironmentConfigurationView` 一致：先原名（大小写不敏感），再按 `app.name → APP_NAME`
   标准转换，因此 `APP_NAME=booking` 能被 `${app.name}` 命中。
 - 接入方式：`new PropertySourceResolver().AddDotEnv(basePath)` 注册 `*.env` 加载器；
-  或在可选包里用 `AddMicrosoftSources`（它已调用 `AddDotEnv`）。
+  `AddMicrosoftSources` 也已调用它，用 `asSharpBootView` 的路径不需要额外配置。
 - 文件不存在时返回 `null`，由 `[PropertySource(..., Optional = true)]` 决定报错还是跳过。
 
 ### 6.3 表达式 `#{...}`
@@ -762,7 +950,7 @@ AfterReturning=3、AfterThrowing=4——序号小者在外层，于是自然得�
 | XML 配置 | 已移除 | 不支持 |
 | Config 类自调用 `@Bean` 方法 | 子类代理拦截，返回单例 | **不拦截**，返回新实例；用分析器与启动诊断提示 |
 | 条件求值时机 | 类级在注册前、`@Bean` 级在 Build 期 | 统一按注册顺序即时求值，保证 `OnBean`/`OnMissingBean` 可预期 |
-| 循环依赖 | 属性环靠半成品实例 | **一律报错**，用 `[Lazy]`/`ObjectFactory<T>` 打破 |
+| 循环依赖 | 属性环靠半成品实例 | **一律报错**（`Lazy<T>` 无法打破构造器环，见 §5.3） |
 | AOT | 不承诺 | **不承诺**，且不为其付改造代价 |
 
 ## 9. 明确不做

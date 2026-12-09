@@ -16,18 +16,32 @@ internal sealed class AutofacContainerView : IContainer
 {
     private readonly ILifetimeScope _scope;
     private readonly bool _ownsScope;
+    private readonly IReadOnlySet<Type>? _scopedTypes;
+    private readonly IReadOnlyCollection<ServiceKey>? _registeredKeys;
 
-    internal AutofacContainerView(ILifetimeScope scope, bool ownsScope)
+    internal AutofacContainerView(
+        ILifetimeScope scope,
+        bool ownsScope,
+        IReadOnlySet<Type>? scopedTypes = null,
+        IReadOnlyCollection<ServiceKey>? registeredKeys = null)
     {
         _scope = scope;
         _ownsScope = ownsScope;
+        _scopedTypes = scopedTypes;
+        _registeredKeys = registeredKeys;
     }
 
     /// <inheritdoc />
     /// <exception cref="ActivationException">创建失败；已从容器异常中解包出引擎异常。</exception>
     /// <exception cref="CircularDependencyException">存在循环依赖。</exception>
+    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object Resolve(ServiceKey key)
     {
+        if (key.Name is null)
+        {
+            AutofacScopedGuard.ThrowIfRootScoped(_scope, key.ServiceType, _scopedTypes);
+        }
+
         try
         {
             return key.Name is null
@@ -90,10 +104,12 @@ internal sealed class AutofacContainerView : IContainer
     }
 
     /// <inheritdoc />
+    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object? ResolveOptional(ServiceKey key)
     {
         if (key.Name is null)
         {
+            AutofacScopedGuard.ThrowIfRootScoped(_scope, key.ServiceType, _scopedTypes);
             return _scope.TryResolve(key.ServiceType, out var instance) ? instance : null;
         }
 
@@ -162,6 +178,39 @@ internal sealed class AutofacContainerView : IContainer
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// 用注册期收集的服务键找名称，再逐个按 keyed 解析。
+    /// 不用 <c>ComponentRegistry</c>：它会把 Autofac 内部注册（如 <c>ILifetimeScope</c>）也算进来。
+    /// </remarks>
+    public IReadOnlyDictionary<string, object> ResolveAllNamed(Type serviceType)
+    {
+        ArgumentNullException.ThrowIfNull(serviceType);
+
+        var result = new Dictionary<string, object>(StringComparer.Ordinal);
+        if (_registeredKeys is null)
+        {
+            return result;
+        }
+
+        foreach (var key in _registeredKeys)
+        {
+            if (key.ServiceType != serviceType
+                || key.Name is null
+                || string.Equals(key.Name, ServiceKey.PrimaryName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (_scope.TryResolveKeyed(key.Name, serviceType, out var instance) && instance is not null)
+            {
+                result[key.Name] = instance;
+            }
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc />
     public bool IsRegistered(ServiceKey key)
         => key.Name is null
             ? _scope.IsRegistered(key.ServiceType)
@@ -198,8 +247,15 @@ internal sealed class AutofacContainerView : IContainer
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// 子作用域带专用 tag：<see cref="AutofacScopedGuard"/> 据此判断「当前不在根容器」。
+    /// 不带 tag 的 BeginLifetimeScope 会被误判为根容器，从而拒绝解析 Scoped 服务。
+    /// </remarks>
     public IServiceScope CreateScope()
-        => new AutofacServiceScope(_scope.BeginLifetimeScope());
+        => new AutofacServiceScope(
+            _scope.BeginLifetimeScope(AutofacScopedGuard.ScopeTag),
+            _scopedTypes,
+            _registeredKeys);
 
     /// <inheritdoc />
     public void Dispose()
@@ -228,10 +284,13 @@ internal sealed class AutofacServiceScope : IServiceScope
     private readonly ILifetimeScope _scope;
     private readonly AutofacContainerView _view;
 
-    internal AutofacServiceScope(ILifetimeScope scope)
+    internal AutofacServiceScope(
+        ILifetimeScope scope,
+        IReadOnlySet<Type>? scopedTypes = null,
+        IReadOnlyCollection<ServiceKey>? registeredKeys = null)
     {
         _scope = scope;
-        _view = new AutofacContainerView(scope, ownsScope: false);
+        _view = new AutofacContainerView(scope, ownsScope: false, scopedTypes, registeredKeys);
     }
 
     /// <inheritdoc />

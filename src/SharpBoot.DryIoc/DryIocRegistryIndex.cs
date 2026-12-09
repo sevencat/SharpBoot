@@ -26,6 +26,8 @@ internal sealed class DryIocRegistryIndex
     private readonly Dictionary<Type, int> _counts;
     private readonly Dictionary<Type, List<object>> _collectionKeys;
     private readonly Dictionary<int, Dictionary<Type, object>> _markers;
+    private readonly HashSet<Type> _scopedTypes;
+    private readonly Dictionary<Type, List<string>> _namesByType;
 
     internal DryIocRegistryIndex(IReadOnlyList<BeanRegistration> registrations)
     {
@@ -34,12 +36,23 @@ internal sealed class DryIocRegistryIndex
         _counts = [];
         _collectionKeys = [];
         _markers = [];
+        _scopedTypes = [];
+        _namesByType = [];
 
         for (var ordinal = 0; ordinal < registrations.Count; ordinal++)
         {
             var registration = registrations[ordinal];
             var counted = new HashSet<Type>();
             Dictionary<Type, object>? markers = null;
+
+            // Scoped 服务类型：供「从根容器解析 Scoped 必须失败」的拦截使用。
+            if (registration.Lifetime == BeanLifetime.Scoped)
+            {
+                foreach (var service in registration.Services)
+                {
+                    _scopedTypes.Add(service.ServiceType);
+                }
+            }
 
             foreach (var service in registration.Services)
             {
@@ -49,6 +62,21 @@ internal sealed class DryIocRegistryIndex
                 {
                     // 同名多类型时保留第一个，与 Autofac 后端的「先登记者优先」一致。
                     _nameToType.TryAdd(service.Name, service.ServiceType);
+
+                    // 具名键按类型归类：供「名称 → 实例」映射使用，排除 [Primary] 的专用键。
+                    if (!string.Equals(service.Name, ServiceKey.PrimaryName, StringComparison.Ordinal))
+                    {
+                        if (!_namesByType.TryGetValue(service.ServiceType, out var names))
+                        {
+                            names = [];
+                            _namesByType.Add(service.ServiceType, names);
+                        }
+
+                        if (!names.Contains(service.Name, StringComparer.Ordinal))
+                        {
+                            names.Add(service.Name);
+                        }
+                    }
                 }
 
                 if (service.Name is null && counted.Add(service.ServiceType))
@@ -86,6 +114,17 @@ internal sealed class DryIocRegistryIndex
 
     /// <summary>统计指定服务类型的无名注册条数。</summary>
     internal int Count(Type serviceType) => _counts.GetValueOrDefault(serviceType);
+
+    /// <summary>判断该服务类型是否登记为 Scoped。</summary>
+    /// <param name="serviceType">服务类型。</param>
+    /// <returns>是 Scoped 返回 <see langword="true"/>。</returns>
+    internal bool IsScoped(Type serviceType) => _scopedTypes.Contains(serviceType);
+
+    /// <summary>取某服务类型的全部具名键（不含 <c>[Primary]</c> 专用键）。</summary>
+    /// <param name="serviceType">服务类型。</param>
+    /// <returns>名称列表；没有具名注册时为空。</returns>
+    internal IReadOnlyList<string> Names(Type serviceType)
+        => _namesByType.TryGetValue(serviceType, out var names) ? names : [];
 
     /// <summary>取某服务类型的全部无名注册所用的集合解析键，按登记顺序排列。</summary>
     /// <remarks>

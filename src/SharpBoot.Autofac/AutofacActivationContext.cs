@@ -15,16 +15,24 @@ namespace SharpBoot.Autofac;
 internal sealed class AutofacActivationContext : IActivationContext
 {
     private readonly ILifetimeScope _scope;
+    private readonly IReadOnlySet<Type>? _scopedTypes;
+    private readonly IReadOnlyCollection<ServiceKey>? _registeredKeys;
 
-    internal AutofacActivationContext(ILifetimeScope scope, BeanRegistration registration)
+    internal AutofacActivationContext(
+        ILifetimeScope scope,
+        BeanRegistration registration,
+        IReadOnlySet<Type>? scopedTypes = null,
+        IReadOnlyCollection<ServiceKey>? registeredKeys = null)
     {
         _scope = scope;
+        _scopedTypes = scopedTypes;
+        _registeredKeys = registeredKeys;
         ImplementationType = registration.ImplementationType;
         RequestedService = registration.Services.Count > 0 ? registration.Services[0] : default;
     }
 
     /// <inheritdoc />
-    public IContainer Container => new AutofacContainerView(_scope, ownsScope: false);
+    public IContainer Container => new AutofacContainerView(_scope, ownsScope: false, _scopedTypes, _registeredKeys);
 
     /// <inheritdoc />
     /// <remarks>
@@ -39,16 +47,27 @@ internal sealed class AutofacActivationContext : IActivationContext
     public ServiceKey RequestedService { get; }
 
     /// <inheritdoc />
+    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object Resolve(ServiceKey key)
-        => key.Name is null
-            ? _scope.Resolve(key.ServiceType)
-            : _scope.ResolveKeyed(key.Name, key.ServiceType);
+    {
+        // 注入路径不经过容器视图，因此这里必须单独拦截：
+        // 「单例里注入 Scoped」正是最需要防住的捕获场景。
+        if (key.Name is null)
+        {
+            AutofacScopedGuard.ThrowIfRootScoped(_scope, key.ServiceType, _scopedTypes);
+            return _scope.Resolve(key.ServiceType);
+        }
+
+        return _scope.ResolveKeyed(key.Name, key.ServiceType);
+    }
 
     /// <inheritdoc />
+    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object? ResolveOptional(ServiceKey key)
     {
         if (key.Name is null)
         {
+            AutofacScopedGuard.ThrowIfRootScoped(_scope, key.ServiceType, _scopedTypes);
             return _scope.TryResolve(key.ServiceType, out var instance) ? instance : null;
         }
 

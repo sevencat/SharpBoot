@@ -45,4 +45,23 @@ public static class ContainerExtensions
 
         return result;
     }
+
+    /// <summary>
+    /// 按「Bean 名称 → 实例」解析指定类型的全部具名注册。
+    /// </summary>
+    /// <typeparam name="TService">服务类型。</typeparam>
+    /// <param name="container">容器。</param>
+    /// <returns>名称到实例的映射；没有具名注册时为空字典。</returns>
+    /// <remarks>对应 Spring 的 <c>Map&lt;String, T&gt;</c> 注入。</remarks>
+    public static IReadOnlyDictionary<string, TService> ResolveAllNamed<TService>(this IContainer container)
+    {
+        var instances = container.ResolveAllNamed(typeof(TService));
+        var result = new Dictionary<string, TService>(instances.Count, StringComparer.Ordinal);
+        foreach (var pair in instances)
+        {
+            result[pair.Key] = (TService)pair.Value;
+        }
+
+        return result;
+    }
 }

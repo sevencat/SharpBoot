@@ -162,6 +162,10 @@ public static class SharpBootEngine
             container = new Aop.AopContainerView(container, weaver);
         }
 
+        // 最外层短路 IContainer / IServiceScope：让应用层 Resolve 也能拿到容器自身。
+        // 注入路径由激活器直接处理，两处返回同一份视图，见 SelfResolvingContainerView。
+        container = new SelfResolvingContainerView(container);
+
         // 后置处理器本身要从容器解析，因此只能在 Build 之后装配给激活器。
         var processors = container.ResolveAll<IBeanPostProcessor>();
         if (processors.Count > 0)
@@ -237,6 +241,13 @@ public static class SharpBootEngine
             // 优先按实现类型解析，取不到再按第一个无名服务键解析。
             var key = descriptor.Services.FirstOrDefault(static s => s.Name is null);
             if (key.ServiceType is null)
+            {
+                continue;
+            }
+
+            // 条件装配跳过的组件仍留在 scanResult 里，不能拿来预实例化：
+            // 否则会产生一条「预实例化失败」的错误诊断，掩盖真正的配置问题。
+            if (!container.IsRegistered(key))
             {
                 continue;
             }

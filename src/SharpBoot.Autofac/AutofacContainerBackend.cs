@@ -26,7 +26,6 @@ public sealed class AutofacContainerBackend : IContainerBackend
     private readonly IBeanActivator _activator;
     private readonly ISharpBootDiagnostics? _diagnostics;
     private bool _built;
-
     /// <summary>创建实例。</summary>
     /// <param name="activator">实例创建器，由引擎提供。</param>
     /// <param name="diagnostics">可选诊断输出。</param>
@@ -94,6 +93,14 @@ public sealed class AutofacContainerBackend : IContainerBackend
     {
         ObjectDisposedException.ThrowIf(_built, this);
 
+        // Scoped 服务的类型集合：供「从根容器解析 Scoped 必须失败」的拦截使用。
+        // 容器自身（IContainer/IServiceScope）不走注册，因此不会出现在这里。
+        var scopedTypes = _registrations
+            .Where(static registration => registration.Lifetime == BeanLifetime.Scoped)
+            .SelectMany(static registration => registration.Services)
+            .Select(static service => service.ServiceType)
+            .ToHashSet();
+
         var builder = new ContainerBuilder();
         foreach (var registration in _registrations)
         {
@@ -103,14 +110,17 @@ public sealed class AutofacContainerBackend : IContainerBackend
                 continue;
             }
 
-            RegisterConcrete(builder, registration);
+            RegisterConcrete(builder, registration, scopedTypes);
         }
 
         _built = true;
-        return new AutofacContainerView(builder.Build(), ownsScope: true);
+        return new AutofacContainerView(builder.Build(), ownsScope: true, scopedTypes, _registeredKeys);
     }
 
-    private void RegisterConcrete(ContainerBuilder builder, BeanRegistration registration)
+    private void RegisterConcrete(
+        ContainerBuilder builder,
+        BeanRegistration registration,
+        IReadOnlySet<Type> scopedTypes)
     {
         var captured = registration;
         var registrationBuilder = builder.Register(context =>
@@ -118,7 +128,7 @@ public sealed class AutofacContainerBackend : IContainerBackend
             // 必须重新解析 ILifetimeScope：lambda 的 IComponentContext 只在本次解析内有效，
             // 被 Lazy<T> / ObjectFactory<T> 捕获后会失效。
             var scope = context.Resolve<ILifetimeScope>();
-            var activation = new AutofacActivationContext(scope, captured);
+            var activation = new AutofacActivationContext(scope, captured, scopedTypes, _registeredKeys);
             var instance = captured.Factory is not null
                 ? captured.Factory(activation)
                 : _activator.Activate(captured, activation);

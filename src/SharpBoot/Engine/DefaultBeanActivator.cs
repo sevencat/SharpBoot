@@ -541,6 +541,23 @@ public sealed class DefaultBeanActivator : IBeanActivator
         bool required = true,
         string? displayName = null)
     {
+        // 容器自身：返回当前视图，不经过容器解析。
+        // 它们必须先于容器存在，注册进后端只会造成循环，且不同后端对「根容器是否算作用域」
+        // 的处理不一致（DryIoc 的 Scoped 在根容器上直接抛 NoCurrentScope）。
+        // 见 SelfResolvingContainerView 的说明。
+        if (qualifier is null)
+        {
+            if (targetType == typeof(IContainer))
+            {
+                return context.Container;
+            }
+
+            if (targetType == typeof(IServiceScope))
+            {
+                return CurrentScopeWrapper.For(context.Container);
+            }
+        }
+
         var value = ResolveByTypeCore(targetType, parameter, qualifier, descriptor, context, required, displayName);
 
         if (value is null || Aspects is not { IsEnabled: true } weaver || IsWrapped(targetType))
@@ -567,7 +584,10 @@ public sealed class DefaultBeanActivator : IBeanActivator
         var definition = type.GetGenericTypeDefinition();
         return definition == typeof(Lazy<>)
             || definition == typeof(ObjectFactory<>)
-            || definition == typeof(IEnumerable<>);
+            || definition == typeof(IEnumerable<>)
+            || definition == typeof(Dictionary<,>)
+            || definition == typeof(IDictionary<,>)
+            || definition == typeof(IReadOnlyDictionary<,>);
     }
 
     private object? ResolveByTypeCore(
@@ -601,6 +621,14 @@ public sealed class DefaultBeanActivator : IBeanActivator
         {
             var inner = targetType.GetGenericArguments()[0];
             return CreateSequence(inner, context);
+        }
+
+        // 「Bean 名称 → 实例」映射，对应 Spring 的 Map<String, T>。
+        // 与集合注入互补：集合只收无名键，映射只收具名键。
+        if (TryGetDictionaryValueType(targetType, out var keyType) && keyType == typeof(string))
+        {
+            var valueType = targetType.GetGenericArguments()[1];
+            return CreateNamedMap(valueType, context);
         }
 
         // 无名称限定时先检查候选数量：多个候选属于歧义，需按 [Primary] 或报错处理，
@@ -716,6 +744,58 @@ public sealed class DefaultBeanActivator : IBeanActivator
         }
 
         return array;
+    }
+
+    /// <summary>
+    /// 构造「Bean 名称 → 实例」字典，对应 Spring 的 <c>Map&lt;String, T&gt;</c>。
+    /// </summary>
+    /// <param name="valueType">值类型（即被映射的服务类型）。</param>
+    /// <param name="context">激活上下文。</param>
+    /// <returns>字典实例。</returns>
+    /// <remarks>
+    /// 只收具名注册：无名键（按类型解析用）与 <c>[Primary]</c> 专用键都不进入结果，
+    /// 否则同一个实现会在字典里出现两次、键还是推导出来的类名。
+    /// </remarks>
+    private object CreateNamedMap(Type valueType, IActivationContext context)
+    {
+        var named = context.Container.ResolveAllNamed(valueType);
+        var dictionary = (System.Collections.IDictionary)Activator
+            .CreateInstance(typeof(Dictionary<,>).MakeGenericType(typeof(string), valueType))!;
+
+        foreach (var pair in named)
+        {
+            dictionary[pair.Key] = Aspects is { IsEnabled: true } weaver
+                ? weaver.Weave(valueType, pair.Value)
+                : pair.Value;
+        }
+
+        return dictionary;
+    }
+
+    /// <summary>判断是否为「键值映射」形态，并取出键类型。</summary>
+    /// <param name="type">目标类型。</param>
+    /// <param name="keyType">键类型。</param>
+    /// <returns>是受支持的映射返回 <see langword="true"/>。</returns>
+    /// <remarks>
+    /// 覆盖 <c>Dictionary&lt;K,V&gt;</c>、<c>IDictionary&lt;K,V&gt;</c> 与 <c>IReadOnlyDictionary&lt;K,V&gt;</c>。
+    /// 构造结果统一是 <see cref="Dictionary{TKey,TValue}"/>，三种声明都能直接赋值。
+    /// </remarks>
+    private static bool TryGetDictionaryValueType(Type type, out Type keyType)
+    {
+        if (type.IsGenericType && type.GetGenericArguments().Length == 2)
+        {
+            var definition = type.GetGenericTypeDefinition();
+            if (definition == typeof(Dictionary<,>)
+                || definition == typeof(IDictionary<,>)
+                || definition == typeof(IReadOnlyDictionary<,>))
+            {
+                keyType = type.GetGenericArguments()[0];
+                return true;
+            }
+        }
+
+        keyType = null!;
+        return false;
     }
 
     private static T ResolveRequired<T>(IActivationContext context, string? qualifier, string name)

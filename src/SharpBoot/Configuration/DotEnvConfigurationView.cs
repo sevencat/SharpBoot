@@ -22,9 +22,9 @@ namespace SharpBoot.Configuration;
 /// <item>值中的 <c>${NAME}</c> 引用同一文件中先前定义的键（不递归解析未定义者，保持字面量）。</item>
 /// </list>
 /// <para>
-/// 键查找与 <see cref="EnvironmentConfigurationView"/> 一致：先按原名（大小写不敏感），
-/// 再按「<c>app.name</c> → <c>APP_NAME</c>」的标准转换，因此
-/// <c>APP_NAME=booking</c> 能被 <c>${app.name}</c> 命中。
+/// 键查找三级：先按原名（大小写不敏感），再按「<c>app.name</c> → <c>APP_NAME</c>」的标准转换，
+/// 最后做宽松匹配（忽略 <c>-</c> 与 <c>_</c>）。因此 <c>APP_NAME=booking</c> 能被
+/// <c>${app.name}</c> 命中，<c>APP_RETRY_COUNT=5</c> 也能被 <c>${app.retryCount}</c> 命中。
 /// </para>
 /// </remarks>
 public sealed class DotEnvConfigurationView : IConfigurationView
@@ -117,40 +117,104 @@ public sealed class DotEnvConfigurationView : IConfigurationView
         }
 
         var normalized = EnvironmentConfigurationView.Normalize(key);
-        return normalized == key ? null : _values.TryGetValue(normalized, out var byName) ? byName : null;
+        if (normalized != key && _values.TryGetValue(normalized, out var byName))
+        {
+            return byName;
+        }
+
+        // 宽松兜底：APP_RETRY_COUNT 也能被 retryCount 命中（dotenv 的键可枚举，能做得比环境变量层更多）。
+        foreach (var pair in _values)
+        {
+            if (ConfigurationKey.LooselyEquals(pair.Key, key)
+                || ConfigurationKey.LooselyEquals(pair.Key, normalized))
+            {
+                return pair.Value;
+            }
+        }
+
+        return null;
     }
 
     /// <inheritdoc />
     /// <remarks>
-    /// dotenv 是扁平结构：允许点号写键（<c>app.name=x</c>），但不提供分组子节点。
+    /// dotenv 是扁平结构：允许点号写键（<c>app.name=x</c>），按点号视为层级。
     /// 按前缀读取时请把键写成叶子形式。
     /// </remarks>
     public IReadOnlyList<string> GetChildKeys(string key)
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        // 支持「点号即层级」的写法：app.name=x 时 app 有子节点 name。
-        var prefix = key.Length == 0 ? string.Empty : key + ".";
         var children = new List<string>();
+        if (key.Length == 0)
+        {
+            // 根：返回每个键的第一段。
+            foreach (var candidate in _values.Keys)
+            {
+                AddChild(children, FirstSegment(candidate));
+            }
 
+            return children;
+        }
+
+        // 精确前缀：app.name 在查询 app 时贡献子节点 name。
+        var prefix = key + ".";
         foreach (var candidate in _values.Keys)
         {
-            if (!candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            if (candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                AddChild(children, FirstSegment(candidate[prefix.Length..]));
+            }
+        }
+
+        if (children.Count > 0)
+        {
+            return children;
+        }
+
+        // 宽松兜底：父路径写过另一种风格（app.retry vs app_retry）时也要能找到子节点。
+        var prefixSegments = key.Split([':', '.']);
+        foreach (var candidate in _values.Keys)
+        {
+            var segments = candidate.Split('.');
+            if (segments.Length <= prefixSegments.Length)
             {
                 continue;
             }
 
-            var remainder = candidate[prefix.Length..];
-            var dot = remainder.IndexOf('.', StringComparison.Ordinal);
-            var child = dot < 0 ? remainder : remainder[..dot];
-
-            if (child.Length > 0 && !children.Contains(child, StringComparer.OrdinalIgnoreCase))
+            var matched = true;
+            for (var i = 0; i < prefixSegments.Length; i++)
             {
-                children.Add(child);
+                if (!ConfigurationKey.LooselyEquals(segments[i], prefixSegments[i]))
+                {
+                    matched = false;
+                    break;
+                }
+            }
+
+            if (matched)
+            {
+                AddChild(children, segments[prefixSegments.Length]);
             }
         }
 
         return children;
+    }
+
+    private static void AddChild(List<string> children, string child)
+    {
+        if (child.Length > 0 && !children.Contains(child, StringComparer.OrdinalIgnoreCase))
+        {
+            children.Add(child);
+        }
+    }
+
+    /// <summary>取路径的第一段（dotenv 用 <c>.</c> 表示层级）。</summary>
+    /// <param name="remainder">键或键的余下部分。</param>
+    /// <returns>第一段。</returns>
+    private static string FirstSegment(string remainder)
+    {
+        var dot = remainder.IndexOf('.', StringComparison.Ordinal);
+        return dot < 0 ? remainder : remainder[..dot];
     }
 
     private static bool IsValidKey(string key)
