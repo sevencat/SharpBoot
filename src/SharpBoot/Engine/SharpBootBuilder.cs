@@ -34,7 +34,9 @@ public sealed class SharpBootBuilder
     private ISharpBootDiagnostics? _diagnostics;
     private ISharpBootLogger _logger = NullSharpBootLogger.Instance;
     private Func<IBeanActivator, IContainerBackend>? _backendFactory;
+    private IProxyFactory _proxyFactory = Aop.DispatchProxyFactory.Instance;
     private BeanLifetime _defaultLifetime = BeanLifetime.Singleton;
+    private bool _allowEmptyScan;
     private bool _collectReport;
 
     /// <summary>指定要扫描的程序集。</summary>
@@ -126,11 +128,20 @@ public sealed class SharpBootBuilder
         return this;
     }
 
+    /// <summary>设置代理工厂。默认使用 <c>DispatchProxy</c>；传 <see cref="NullProxyFactory"/> 可关闭 AOP。</summary>
+    /// <param name="proxyFactory">代理工厂。</param>
+    /// <returns>构建器。</returns>
+    public SharpBootBuilder UseProxyFactory(IProxyFactory proxyFactory)
+    {
+        ArgumentNullException.ThrowIfNull(proxyFactory);
+        _proxyFactory = proxyFactory;
+        return this;
+    }
+
     /// <summary>设置已激活的 profile。</summary>
     /// <param name="profiles">profile 名称。</param>
     /// <returns>构建器。</returns>
-    public SharpBootBuilder UseProfiles(params string[] profiles)
-    {
+    public SharpBootBuilder UseProfiles(params string[] profiles)    {
         ArgumentNullException.ThrowIfNull(profiles);
         _profiles.AddRange(profiles);
         return this;
@@ -203,6 +214,21 @@ public sealed class SharpBootBuilder
         return this;
     }
 
+    /// <summary>
+    /// 允许不指定扫描范围。
+    /// </summary>
+    /// <returns>构建器。</returns>
+    /// <remarks>
+    /// 正常场景不需要：不扫描通常是「忘了调 Scan」的失误，因此默认报错并给出提示。
+    /// 宿主集成（<c>Sevencat.SharpBoot.Host</c>）的注册全部来自 <c>IServiceCollection</c>，
+    /// 没有任何组件需要扫描，用它显式放开限制。
+    /// </remarks>
+    public SharpBootBuilder AllowEmptyScan()
+    {
+        _allowEmptyScan = true;
+        return this;
+    }
+
     /// <summary>构建并启动。</summary>
     /// <returns>启动结果。</returns>
     /// <exception cref="InvalidOperationException">没有指定容器后端或扫描范围。</exception>
@@ -213,7 +239,7 @@ public sealed class SharpBootBuilder
                 "未指定容器后端；请调用 UseBackend，例如 "
                 + "UseBackend(activator => new AutofacContainerBackend(activator))。");
 
-        if (_assemblies.Count == 0 && _rootTypes.Count == 0)
+        if (!_allowEmptyScan && _assemblies.Count == 0 && _rootTypes.Count == 0)
         {
             throw new InvalidOperationException(
                 "未指定扫描范围；请调用 Scan(assembly, ...) 或 ScanTypes(typeof(Program))。"
@@ -241,6 +267,7 @@ public sealed class SharpBootBuilder
             Logger = _logger,
             BackendFactory = backendFactory,
             Modules = _modules,
+            ProxyFactory = _proxyFactory,
         };
 
         return SharpBootEngine.Start(options);

@@ -254,7 +254,10 @@ public sealed class ProxyFactoryTests
             0));
 
         var task = proxy.CountAsync();
-        var typed = Assert.IsType<Task<int>>(task);
+
+        // 不能用 Assert.IsType：async 方法在未同步完成时返回的是
+        // AsyncStateMachineBox<,>（它继承 Task<T>），精确类型断言会随完成时机偶发失败。
+        var typed = Assert.IsAssignableFrom<Task<int>>(task);
 
         Assert.Equal(7, await typed);
     }

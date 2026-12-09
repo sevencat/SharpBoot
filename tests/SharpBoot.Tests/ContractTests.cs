@@ -236,6 +236,30 @@ public sealed class PublicApiTests
             name => name.StartsWith("Microsoft.Extensions.Configuration", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void 宿主包只暴露自己的类型且不引用容器厂商()
+    {
+        var assembly = typeof(SharpBoot.Host.SharpBootServiceProvider).Assembly;
+        Assert.Equal("SharpBoot.Host", assembly.GetName().Name);
+
+        // 公开面只有自己的类型：实现的 IServiceProvider 等接口来自 DI.Abstractions，
+        // 不会作为本程序集的导出类型出现。
+        Assert.All(
+            assembly.GetExportedTypes(),
+            static type => Assert.StartsWith("SharpBoot.Host", type.Namespace ?? string.Empty, StringComparison.Ordinal));
+
+        var references = assembly.GetReferencedAssemblies()
+            .Select(static name => name.Name ?? string.Empty)
+            .ToArray();
+
+        Assert.DoesNotContain(references, static name => name.StartsWith("Autofac", StringComparison.Ordinal));
+        Assert.DoesNotContain(references, static name => name.StartsWith("DryIoc", StringComparison.Ordinal));
+        Assert.DoesNotContain(references, static name => name.StartsWith("Castle", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            references,
+            static name => name.StartsWith("Microsoft.Extensions.Configuration", StringComparison.Ordinal));
+    }
+
     private static IEnumerable<Type> ExportedTypes()
         => new[] { typeof(IContainer).Assembly, typeof(AutofacContainerBackend).Assembly }
             .SelectMany(assembly => assembly.GetExportedTypes());

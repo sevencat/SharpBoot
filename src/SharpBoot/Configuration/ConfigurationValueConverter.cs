@@ -15,6 +15,52 @@ namespace SharpBoot.Configuration;
 /// </remarks>
 public static class ConfigurationValueConverter
 {
+    /// <summary>
+    /// 判断目标类型能否直接由一段文本（逗号分隔集合、标量）构造出来。
+    /// </summary>
+    /// <param name="targetType">目标类型。</param>
+    /// <returns>能从文本构造返回 <see langword="true"/>。</returns>
+    /// <remarks>
+    /// <para>
+    /// 供 <c>[Value]</c> 决定走哪条路径：能由文本构造的直接转换；
+    /// 不能的（实体、含实体的集合、字典）改用 <see cref="ConfigurationBinder"/> 按配置节绑定。
+    /// </para>
+    /// <para>
+    /// 集合按元素类型递归判断：<c>List&lt;int&gt;</c> 为 <see langword="true"/>，
+    /// <c>List&lt;Endpoint&gt;</c> 为 <see langword="false"/>。
+    /// </para>
+    /// </remarks>
+    public static bool CanConvertFromString(Type targetType)
+    {
+        ArgumentNullException.ThrowIfNull(targetType);
+
+        var underlying = Nullable.GetUnderlyingType(targetType) ?? targetType;
+
+        if (underlying == typeof(string))
+        {
+            return true;
+        }
+
+        if (underlying.IsPrimitive
+            || underlying.IsEnum
+            || underlying == typeof(decimal)
+            || underlying == typeof(char)
+            || underlying == typeof(Guid)
+            || underlying == typeof(TimeSpan)
+            || underlying == typeof(DateTime)
+            || underlying == typeof(DateTimeOffset))
+        {
+            return true;
+        }
+
+        if (TryGetCollectionElementType(underlying, out var elementType))
+        {
+            return CanConvertFromString(elementType);
+        }
+
+        return TypeDescriptor.GetConverter(underlying).CanConvertFrom(typeof(string));
+    }
+
     /// <summary>把配置文本转换为目标类型。</summary>
     /// <param name="text">已解析的配置文本。</param>
     /// <param name="targetType">目标类型。</param>
@@ -91,8 +137,7 @@ public static class ConfigurationValueConverter
                 return System.Convert.ChangeType(text, underlying, CultureInfo.InvariantCulture);
             }
 
-            if (underlying.IsArray || (underlying.IsGenericType
-                && underlying.GetGenericTypeDefinition() == typeof(List<>)))
+            if (underlying.IsArray || TryGetCollectionElementType(underlying, out _))
             {
                 return ConvertCollection(text, underlying, description, origin);
             }
@@ -133,6 +178,8 @@ public static class ConfigurationValueConverter
             return array;
         }
 
+        // 统一返回 List<T>：它同时满足 IList<T>、IReadOnlyList<T>、ICollection<T> 与 IEnumerable<T>，
+        // 因此目标声明成接口时也能直接赋值，不必为每种接口各造一个实现。
         var listType = typeof(List<>).MakeGenericType(elementType);
         var list = (IList)Activator.CreateInstance(listType)!;
         foreach (var part in parts)
@@ -141,5 +188,43 @@ public static class ConfigurationValueConverter
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// 判断是否为「可由逗号文本构造」的集合形态，并取出元素类型。
+    /// </summary>
+    /// <param name="type">目标类型。</param>
+    /// <param name="elementType">元素类型。</param>
+    /// <returns>是受支持的集合返回 <see langword="true"/>。</returns>
+    /// <remarks>
+    /// 覆盖数组与 <c>List&lt;T&gt;</c>/<c>IList&lt;T&gt;</c>/<c>ICollection&lt;T&gt;</c>/
+    /// <c>IEnumerable&lt;T&gt;</c>/<c>IReadOnlyList&lt;T&gt;</c>/<c>IReadOnlyCollection&lt;T&gt;</c>。
+    /// 字典不在此列：它由 <see cref="ConfigurationBinder"/> 按配置节绑定。
+    /// </remarks>
+    internal static bool TryGetCollectionElementType(Type type, out Type elementType)
+    {
+        if (type.IsArray)
+        {
+            elementType = type.GetElementType()!;
+            return true;
+        }
+
+        if (type.IsGenericType)
+        {
+            var definition = type.GetGenericTypeDefinition();
+            if (definition == typeof(List<>)
+                || definition == typeof(IList<>)
+                || definition == typeof(ICollection<>)
+                || definition == typeof(IEnumerable<>)
+                || definition == typeof(IReadOnlyList<>)
+                || definition == typeof(IReadOnlyCollection<>))
+            {
+                elementType = type.GetGenericArguments()[0];
+                return true;
+            }
+        }
+
+        elementType = null!;
+        return false;
     }
 }

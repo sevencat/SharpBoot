@@ -66,6 +66,9 @@ public static class MicrosoftConfigurationSources
         resolver.AddProvider("*.yaml", path => LoadFile(root, path, reloadOnChange: true));
         resolver.AddProvider("*.ini", path => LoadFile(root, path, reloadOnChange: true));
 
+        // .env 由门面自带的零依赖解析器处理，这里只负责把文件读进来。
+        resolver.AddDotEnv(root);
+
         resolver.AddProvider(EnvironmentName, _ => new MicrosoftConfigurationView(
             new ConfigurationBuilder().AddEnvironmentVariables().Build()));
 

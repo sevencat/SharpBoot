@@ -37,7 +37,8 @@ internal sealed class DryIocContainerView : IContainer
     {
         // DryIoc 的集合包装器会把命名注册一并收进来，而 Autofac 只收无名注册。
         // 统一改走 ResolveAll，两个后端在直接解析集合形状时结果一致。
-        if (key.Name is null && TryGetSequenceElement(key.ServiceType, out var elementType))
+        // 显式登记过 IEnumerable<T> 服务时仍走容器，避免挡住用户的注册。
+        if (key.Name is null && !_index.Contains(key) && TryGetSequenceElement(key.ServiceType, out var elementType))
         {
             return CreateSequence(elementType);
         }
@@ -61,7 +62,7 @@ internal sealed class DryIocContainerView : IContainer
     /// <inheritdoc />
     public object? ResolveOptional(ServiceKey key)
     {
-        if (key.Name is null && TryGetSequenceElement(key.ServiceType, out var elementType))
+        if (key.Name is null && !_index.Contains(key) && TryGetSequenceElement(key.ServiceType, out var elementType))
         {
             return CreateSequence(elementType);
         }

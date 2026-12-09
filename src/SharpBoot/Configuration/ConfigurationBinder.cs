@@ -71,7 +71,12 @@ public static class ConfigurationBinder
 
         try
         {
-            var (value, failures, used) = BindComplex(section, targetType, path: prefix);
+            // 顶层也可能是集合或字典（[Value("${app.tags}")] IReadOnlyList<string>），
+            // 因此统一交给 BindValue 分派，而不是直接进 BindComplex。
+            var failures = new List<string>();
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var (value, _) = BindValue(section, targetType, prefix, failures, used);
+
             if (value is null || failures.Count > 0)
             {
                 // 有转换失败时不返回「半绑定」的实例：配置错值应该在启动期炸掉，
@@ -79,7 +84,9 @@ public static class ConfigurationBinder
                 return new BindingResult
                 {
                     Failures = failures,
-                    Error = $"绑定 {targetType.Name} 失败：{string.Join("；", failures)}",
+                    Error = failures.Count == 0
+                        ? $"绑定 {targetType.Name} 失败：配置节 '{prefix}' 无法转换为目标类型。"
+                        : $"绑定 {targetType.Name} 失败：{string.Join("；", failures)}",
                 };
             }
 
@@ -225,6 +232,12 @@ public static class ConfigurationBinder
     {
         var underlying = Nullable.GetUnderlyingType(type) ?? type;
 
+        // 字典：键来自子节点名，值按元素类型绑定。
+        if (IsSupportedDictionary(underlying, out var valueType))
+        {
+            return BindDictionary(section, underlying, valueType, path, failures, used);
+        }
+
         // 集合：既支持逗号分隔的标量，也支持按下标组织的子节点。
         if (underlying.IsArray || IsSupportedCollection(underlying, out _))
         {
@@ -265,6 +278,47 @@ public static class ConfigurationBinder
             failures.Add(ex.Message);
             return (null, false);
         }
+    }
+
+    /// <summary>
+    /// 绑定字典：每个子节点名是一个键，值按值类型绑定。
+    /// </summary>
+    /// <remarks>
+    /// 键类型必须是 <see cref="string"/>：配置的层级结构天然是「名字 → 节点」，
+    /// 非字符串键无法从节点名可靠还原（<c>1</c> 到底是 <c>int</c> 还是 <c>string</c> 无从判断）。
+    /// 声明成 <c>Dictionary&lt;int, T&gt;</c> 时会报绑定失败并给出原因。
+    /// </remarks>
+    private static (object? Value, bool Ok) BindDictionary(
+        Section section,
+        Type dictionaryType,
+        Type valueType,
+        string path,
+        List<string> failures,
+        HashSet<string> used)
+    {
+        var keyType = dictionaryType.GetGenericArguments()[0];
+        if (keyType != typeof(string))
+        {
+            failures.Add(
+                $"{path} 的字典键类型 {keyType.Name} 不受支持：配置只能提供字符串键，请改用 Dictionary<string, T>。");
+            return (null, false);
+        }
+
+        var dictionary = (System.Collections.IDictionary)Activator
+            .CreateInstance(typeof(Dictionary<,>).MakeGenericType(keyType, valueType))!;
+
+        foreach (var childName in section.ChildKeys())
+        {
+            var child = section.Child(childName);
+            var childPath = $"{path}:{childName}";
+            var (value, ok) = BindValue(child, valueType, childPath, failures, used);
+            if (ok && value is not null)
+            {
+                dictionary[childName] = value;
+            }
+        }
+
+        return dictionary.Count == 0 ? (null, false) : (dictionary, true);
     }
 
     private static (object? Value, bool Ok) BindCollection(
@@ -385,20 +439,70 @@ public static class ConfigurationBinder
 
     private static bool IsSupportedCollection(Type type, out Type? elementType)
     {
-        if (type.IsArray)
+        if (ConfigurationValueConverter.TryGetCollectionElementType(type, out var resolved))
         {
-            elementType = type.GetElementType();
-            return true;
-        }
-
-        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>))
-        {
-            elementType = type.GetGenericArguments()[0];
+            elementType = resolved;
             return true;
         }
 
         elementType = null;
         return false;
+    }
+
+    /// <summary>判断是否为受支持的字典形态，并取出值类型。</summary>
+    /// <param name="type">目标类型。</param>
+    /// <param name="valueType">值类型。</param>
+    /// <returns>是受支持的字典返回 <see langword="true"/>。</returns>
+    /// <remarks>
+    /// 覆盖 <c>Dictionary&lt;string,V&gt;</c>、<c>IDictionary&lt;string,V&gt;</c> 与
+    /// <c>IReadOnlyDictionary&lt;string,V&gt;</c>。绑定结果统一是 <see cref="Dictionary{TKey,TValue}"/>，
+    /// 因此这三种声明都能直接赋值。
+    /// </remarks>
+    internal static bool IsSupportedDictionary(Type type, out Type valueType)
+    {
+        if (type.IsGenericType && type.GetGenericArguments().Length == 2)
+        {
+            var definition = type.GetGenericTypeDefinition();
+            if (definition == typeof(Dictionary<,>)
+                || definition == typeof(IDictionary<,>)
+                || definition == typeof(IReadOnlyDictionary<,>))
+            {
+                valueType = type.GetGenericArguments()[1];
+                return true;
+            }
+        }
+
+        valueType = null!;
+        return false;
+    }
+
+    /// <summary>
+    /// 判断目标类型能否由 <see cref="Bind"/> 按配置节绑定。
+    /// </summary>
+    /// <param name="targetType">目标类型。</param>
+    /// <returns>可绑定返回 <see langword="true"/>。</returns>
+    /// <remarks>供 <c>[Value]</c> 判断是否要绕过「文本 → 类型」转换，改走节绑定。</remarks>
+    public static bool CanBind(Type targetType)
+    {
+        ArgumentNullException.ThrowIfNull(targetType);
+
+        var underlying = Nullable.GetUnderlyingType(targetType) ?? targetType;
+
+        if (IsSimpleType(underlying) || underlying == typeof(string) || underlying == typeof(object))
+        {
+            return false;
+        }
+
+        if (IsSupportedDictionary(underlying, out _) || IsSupportedCollection(underlying, out _))
+        {
+            return true;
+        }
+
+        // 实体：有可写成员，或声明了构造器绑定。
+        return !underlying.IsAbstract
+            && !underlying.IsInterface
+            && (underlying.IsValueType
+                || underlying.GetConstructors(BindingFlags.Public | BindingFlags.Instance).Length > 0);
     }
 
     /// <summary>

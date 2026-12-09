@@ -33,6 +33,15 @@ public sealed class SharpBootOptions
     /// <summary>要在注册前执行的模块。</summary>
     public IReadOnlyList<Abstractions.IIocModule> Modules { get; init; } = [];
 
+    /// <summary>
+    /// 代理工厂，默认 <see cref="Aop.DispatchProxyFactory.Instance"/>。
+    /// </summary>
+    /// <remarks>
+    /// 传入 <see cref="Abstractions.NullProxyFactory"/> 可显式关闭 AOP（AOT 或排障时使用），
+    /// 此时切面不生效并记 <see cref="Abstractions.DiagnosticCodes.AopDisabled"/> 诊断。
+    /// </remarks>
+    public Abstractions.IProxyFactory ProxyFactory { get; init; } = Aop.DispatchProxyFactory.Instance;
+
     /// <summary>是否在注册完成后立即用后端登记实例（默认 <see langword="true"/>）。</summary>
     public bool RegisterInstances { get; init; } = true;
 }

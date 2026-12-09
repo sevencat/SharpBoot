@@ -23,6 +23,7 @@
     <ProjectReference Include="..\..\src\SharpBoot.Autofac\SharpBoot.Autofac.csproj" />
     <ProjectReference Include="..\..\src\SharpBoot.DryIoc\SharpBoot.DryIoc.csproj" />
     <ProjectReference Include="..\..\src\SharpBoot.Configuration.Microsoft\SharpBoot.Configuration.Microsoft.csproj" />
+    <ProjectReference Include="..\..\src\SharpBoot.Host\SharpBoot.Host.csproj" />
   </ItemGroup>
 
   <ItemGroup>

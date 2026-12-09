@@ -141,6 +141,25 @@ public sealed class PropertySourceResolver
     }
 
     /// <summary>
+    /// 注册 <c>.env</c> 文件的加载方式。
+    /// </summary>
+    /// <param name="basePath">文件基准目录；为 <see langword="null"/> 时用当前目录。</param>
+    /// <returns>同一个解析器，便于链式调用。</returns>
+    /// <remarks>
+    /// <c>.env</c> 是纯文本格式，解析器 <see cref="DotEnvConfigurationView"/> 在门面内、零依赖，
+    /// 因此这里不需要任何第三方配置库。文件不存在时返回 <see langword="null"/>，
+    /// 由 <c>[PropertySource(..., Optional = true)]</c> 决定报错还是跳过。
+    /// </remarks>
+    public PropertySourceResolver AddDotEnv(string? basePath = null)
+    {
+        var root = basePath ?? Directory.GetCurrentDirectory();
+        AddProvider("*.env", path => DotEnvConfigurationView.Load(
+            Path.IsPathRooted(path) ? path : Path.Combine(root, path)));
+
+        return this;
+    }
+
+    /// <summary>
     /// 按优先级查找加载方式：精确标识 → 扩展名模式（<c>*.json</c>）→ 默认处理器（<c>*</c>）。
     /// </summary>
     /// <param name="path">来源标识。</param>

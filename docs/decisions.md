@@ -106,6 +106,46 @@ SharpBoot.Engine          扫描、条件、注入、生命周期、AOP 链编�
 
 编排逻辑（扫描/注入/AOP）放在门面里，因为它只通过 `IContainerBackend` 与容器交互。换后端只需要写一个后端项目，不复制引擎。
 
+### 1.3 宿主桥接包（`Sevencat.SharpBoot.Host`）
+
+`IServiceCollection` ↔ SharpBoot 的第二条入口，供 Generic Host 与 ASP.NET Core 使用。
+
+**为什么单独一个包**：宿主侧需要 `Microsoft.Extensions.DependencyInjection.Abstractions`，
+而门面承诺零 NuGet 依赖。把桥接放门面会让所有库使用者被动拖入 DI 抽象，
+也会让「门面可以脱离 Microsoft 生态使用」这个卖点失效。
+
+**不依赖任何厂商集成包**：`Autofac.Extensions.DependencyInjection` 按强名称绑定真实 Autofac，
+而我们的 Autofac 被 ILRepack 内部化，两者类型标识不同，不能混用。
+因此自写 `IServiceProviderFactory<SharpBootContainerBuilder>`，泛型参数是自家类型。
+
+**映射规则**：
+
+| `ServiceDescriptor` | SharpBoot |
+|---|---|
+| `Singleton` / `Scoped` / `Transient` | `Singleton` / `Scoped` / `Prototype` |
+| `ImplementationInstance` | 工厂直接返回该实例 |
+| `ImplementationFactory` | 工厂调用用户委托，参数是当前作用域的 `IServiceProvider` |
+| `ImplementationType` | 交给激活器按构造器注入；`Descriptor` 为 null |
+
+**与扫描注册的关键差异**（写进文档而不是猜）：
+
+- `ImplementationType` 映射的注册**没有扫描期元数据**，因此属性/字段注入、`[PostConstruct]`、
+  `[Autowired]` 方法、AOP 织入都不生效，只有构造器注入可用。需要这些能力请改用 `[Component]` 扫描。
+- 映射出的注册不在 `scanResult.Components` 里，因此**不参与 eager 预实例化**——
+  这正好符合 MS.DI「单例首次解析才创建」的语义，不需要额外开关。
+- `AddSingleton(instance)` 传入的实例由容器托管释放（Autofac 会释放工厂返回的可释放对象），
+  与 MS.DI「不释放外部实例」不同。
+
+**解析语义对齐 MS.DI**：
+
+- 未注册返回 `null`；`GetRequiredService` 抛 `InvalidOperationException`。
+- `IEnumerable<T>` 在零注册时返回**空集合**，不是 `null`。
+- 同类型多注册时 `GetService<T>()` 返回**最后一个**。实现方式是给最后一条注册额外挂一个内部名称键
+  （`\u0001sdi-last:<类型全名>`），因此同一条注册不会产生两个实例，也不影响集合解析。
+- 带键注册（`AddKeyedSingleton`）要求键是字符串，映射成名称键；非字符串键在构建期直接报错。
+- 实现 `IServiceProviderIsService`、`ISupportRequiredService`、`IKeyedServiceProvider`，
+  避免框架侧拿到「只能做 Base 解析」的残缺提供者。
+
 ## 2. 模块扩展点
 
 ```csharp
@@ -439,6 +479,55 @@ sealed class MsLogger(ILogger logger) : ISharpBootLogger
 - 环境变量模式三选一：`Never` / `Fallback`（配置优先）/ `Override`（环境变量优先）。
 - 解析失败：`IgnoreUnresolvablePlaceholders=true` 返回 `null`，否则抛异常，消息包含目标成员、键名与已尝试的配置源。
 
+### 6.2.1 复杂对象与集合形态
+
+`[Value]` 不只有「文本 → 标量」一条路：**当整串只有一个 `${key}`、且目标类型无法由字符串构造时，改为按配置节绑定**
+（复用 `ConfigurationBinder`，不引入任何配置库依赖）。
+
+判定顺序（保持既有行为不变）：
+
+1. 目标类型能由字符串构造（`int`、`List<int>` 等）**且**键是叶子值 → 走原有的文本/逗号转换。
+2. 否则若目标类型可绑定 → 走配置节绑定。
+
+因此下面这些都能直接注入：
+
+```csharp
+[Value("${net.primary}")]   EndpointOptions Primary              // 实体：appsettings 里是嵌套节点
+[Value("${net.endpoints}")] List<EndpointOptions> Endpoints      // 实体集合：按下标节点
+[Value("${net.tags}")]      IReadOnlyList<string> Tags           // 只读列表：下标节点
+[Value("${net.ports}")]     IList<int> Ports                     // 接口列表：逗号或下标
+[Value("${net.named}")]     IReadOnlyDictionary<string, EndpointOptions> Named
+```
+
+支持的形态：
+
+| 声明 | 文本转换（逗号） | 节绑定（子节点） |
+|---|---|---|
+| `T[]` / `List<T>` | ✅ | ✅ |
+| `IList<T>` / `ICollection<T>` / `IEnumerable<T>` | ✅ | ✅ |
+| `IReadOnlyList<T>` / `IReadOnlyCollection<T>` | ✅ | ✅ |
+| `Dictionary<string,V>` / `IDictionary<string,V>` / `IReadOnlyDictionary<string,V>` | ❌ | ✅ |
+
+约定与限制：
+
+- 集合统一返回 `List<T>`：它同时满足上面所有列表接口，因此声明成接口也能直接赋值。
+- 字典**键必须是 `string`**：配置的层级结构天然是「名字 → 节点」，非字符串键无法从节点名可靠还原。
+  声明 `Dictionary<int, T>` 会绑定失败并说明原因，不会静默返回空字典。
+- 绑定失败与「键不存在」同一处理：先 `DefaultValue`，再 `IgnoreUnresolvablePlaceholders`，最后抛异常。
+- 绑定是**整体成功或整体失败**，不返回半绑定实例（与 §6.1.1 一致）。
+
+### 6.2.2 `.env` 文件
+
+`DotEnvConfigurationView` 是**门面自带、零依赖**的 dotenv 解析器：没有 Microsoft.Extensions.Configuration 也能用。
+
+- 语法：`KEY=VALUE`、`#` 注释（整行与行尾）、可选 `export` 前缀、单/双引号、
+  双引号内 `\n` `\t` `\"` `\\`、值中 `${NAME}` 引用同文件先前定义的键。
+- 键查找与 `EnvironmentConfigurationView` 一致：先原名（大小写不敏感），再按 `app.name → APP_NAME`
+  标准转换，因此 `APP_NAME=booking` 能被 `${app.name}` 命中。
+- 接入方式：`new PropertySourceResolver().AddDotEnv(basePath)` 注册 `*.env` 加载器；
+  或在可选包里用 `AddMicrosoftSources`（它已调用 `AddDotEnv`）。
+- 文件不存在时返回 `null`，由 `[PropertySource(..., Optional = true)]` 决定报错还是跳过。
+
 ### 6.3 表达式 `#{...}`
 
 自研 SpEL 兼容子集，藏在 `IExpressionEngine` 后面，**不以 `Spring.EL 1.0.5` 为运行时依赖**（该包 2020 年后无维护）。
@@ -624,6 +713,40 @@ true()
 `within` 同时用于类型匹配与三元组 `@within` 的区分：前者匹配声明类型，后者检查注解。
 `@target` 则沿继承链检查运行时类型——这是它与 `@within` 的唯一区别。
 
+### 7.5 织入位置与通知方法签名
+
+**织入点**（`AspectWeaver`，引擎侧、与后端无关）：
+
+| 位置 | 原因 |
+|---|---|
+| 注入（构造器/属性/字段/注入方法） | 依赖也必须拿到代理，否则切面只对 `container.Resolve` 生效 |
+| 集合注入（`IEnumerable<T>` 的每个元素） | 集合是常见入口，漏掉等于 AOP 半残 |
+| 应用层解析（`AopContainerView` 装饰器，含子作用域） | `app.Container.Resolve<T>()` 不经过激活器 |
+
+**不能织入的位置**（都有明确理由，写进 README）：
+
+- 按实现类型解析（`Resolve<OrderService>()`）：不做类代理，只在类型完全没有公开接口时记 `SB1002`。
+- `Lazy<T>` / `ObjectFactory<T>` 内部：它们延迟到首次访问才解析，返回值是包装器本身。
+- `ResolveOptionalByName`：调用方只给名字，没有服务类型，无法选代理接口。
+
+**通知方法签名**（与 `AspectAdvices` 的原语一一对应，参数可省略）：
+
+| 通知 | 方法签名 |
+|---|---|
+| `[Before]` / `[After]` / `[AfterReturning]` | `void M()` 或 `M(IAspectInvocation)`，返回 `Task`/`ValueTask` 亦可 |
+| `[Around]` | `Task<object?> M(IAspectInvocation, Func<Task<object?>> proceed)`；**没有 `proceed` 参数时按 Before 处理**（执行后继续），避免无意短路 |
+| `[AfterThrowing]` | `M(Exception)` / `M(IAspectInvocation)` / `M(IAspectInvocation, Exception)`，`ExceptionType` 来自特性 |
+
+顺序值为 `切面顺序 × 10 + 种类序号`，种类序号 Around=0、Before=1、After=2、
+AfterReturning=3、AfterThrowing=4——序号小者在外层，于是自然得到 §7.2 的顺序。
+未显式声明顺序时继承 `[Aspect(Order)]`；同一 `GroupName` 的通知挂到对应切入点上。
+
+**代理一致性**：代理按「目标实例 + 服务接口」记忆化（`ConditionalWeakTable`），
+因此单例在注入侧与容器侧拿到同一个代理；同一实现暴露多个接口时每个接口一个代理，
+但底层目标实例仍是同一个。
+
+**`[IgnoreAop]`**：类级无 `Targets` 排除全部切面；有 `Targets` 只排除指定切面类型；
+方法级同理，只影响该方法的通知。切面类自身不参与织入，解析切面实例期间关闭织入以避免递归。
 
 ## 8. 与 `Autofac.Annotation` 的刻意差异
 

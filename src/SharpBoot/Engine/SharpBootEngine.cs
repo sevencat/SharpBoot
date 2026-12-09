@@ -62,11 +62,26 @@ public static class SharpBootEngine
         var propertyResolver = options.PropertyResolver
             ?? new PlaceholderPropertyResolver(options.Configuration, scanOptions.ActiveProfiles);
 
+        // 切面在注册阶段之前确定：注册与激活都要按它决定是否织入。
+        var aspects = scanResult.Components
+            .Select(static descriptor => descriptor.Aspect)
+            .Where(static aspect => aspect is not null)
+            .Select(static aspect => aspect!)
+            .ToList();
+        var weaver = new Aop.AspectWeaver(aspects, options.ProxyFactory, collector);
+
         var activator = new DefaultBeanActivator(propertyResolver, options.Configuration, collector)
         {
             Logger = logger,
+            Aspects = weaver,
         };
         var backend = options.BackendFactory(activator);
+
+        logger.Log(
+            SharpBootLogLevel.Information,
+            aspects.Count == 0
+                ? "未发现切面，AOP 关闭"
+                : $"发现 {aspects.Count} 个切面（{string.Join(", ", aspects.Select(static a => a.AspectType.Name))}）");
 
         logger.Log(SharpBootLogLevel.Information, $"容器后端 {backend.Name}：阶段一开始");
 
@@ -134,11 +149,18 @@ public static class SharpBootEngine
         }
 
         var buildTimer = System.Diagnostics.Stopwatch.StartNew();
-        var container = backend.Build();
+        IContainer container = backend.Build();
         buildTimer.Stop();
         logger.Log(
             SharpBootLogLevel.Debug,
             $"容器构建完成（{backend.Name}），耗时 {buildTimer.ElapsedMilliseconds} ms，已登记 {beanNames.Count} 个 Bean");
+
+        // 织入器要拿到容器才能解析切面实例；装饰后的视图让「应用层直接 Resolve」也经过代理。
+        weaver.UseContainer(container);
+        if (weaver.IsEnabled)
+        {
+            container = new Aop.AopContainerView(container, weaver);
+        }
 
         // 后置处理器本身要从容器解析，因此只能在 Build 之后装配给激活器。
         var processors = container.ResolveAll<IBeanPostProcessor>();

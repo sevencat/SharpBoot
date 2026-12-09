@@ -31,6 +31,11 @@ public sealed class DefaultBeanActivator : IBeanActivator
     private readonly object _managedLock = new();
 
     /// <summary>
+    /// 切面织入器。引擎在创建后端前设置；未设置时行为与不支持 AOP 完全一致。
+    /// </summary>
+    internal Aop.AspectWeaver? Aspects { get; set; }
+
+    /// <summary>
     /// 装配期日志目标。引擎在创建后端前设置，用于记录每次激活。
     /// </summary>
     /// <remarks>
@@ -249,8 +254,15 @@ public sealed class DefaultBeanActivator : IBeanActivator
         for (var i = 0; i < parameters.Length; i++)
         {
             var parameter = parameters[i];
+
+            // 按「参数位置」匹配注入点，不用 ReferenceEquals(p.Parameter, parameter)：
+            // ConstructorInfo.GetParameters() 不保证返回同一个 ParameterInfo 实例
+            // （首次并发调用时各线程可能各自创建），引用相等会偶发失效，
+            // 症状是 [Qualifier]/[Value] 被静默丢弃、按类型解析报「多候选」。
             var point = descriptor.InjectionPoints.FirstOrDefault(
-                p => p.Kind == InjectionKind.ConstructorParameter && ReferenceEquals(p.Parameter, parameter));
+                p => p.Kind == InjectionKind.ConstructorParameter
+                    && p.Parameter is not null
+                    && p.Parameter.Position == parameter.Position);
 
             arguments[i] = point is null
                 ? ResolveByType(parameter.ParameterType, parameter, null, descriptor, context)
@@ -511,7 +523,54 @@ public sealed class DefaultBeanActivator : IBeanActivator
         }
     }
 
+    /// <summary>
+    /// 解析注入值，并在需要时织入切面代理。
+    /// </summary>
+    /// <remarks>
+    /// 织入放在这里而不是激活器末尾，是因为一条注册可能同时暴露多个服务：
+    /// 激活只发生一次，而代理必须按「调用方声明的服务类型」生成。
+    /// 延迟包装（<c>Lazy&lt;T&gt;</c>/<c>ObjectFactory&lt;T&gt;</c>）与集合包装本身不织入，
+    /// 集合的元素在 <see cref="CreateSequence"/> 里逐个织入。
+    /// </remarks>
     private object? ResolveByType(
+        Type targetType,
+        ParameterInfo? parameter,
+        string? qualifier,
+        ComponentDescriptor? descriptor,
+        IActivationContext context,
+        bool required = true,
+        string? displayName = null)
+    {
+        var value = ResolveByTypeCore(targetType, parameter, qualifier, descriptor, context, required, displayName);
+
+        if (value is null || Aspects is not { IsEnabled: true } weaver || IsWrapped(targetType))
+        {
+            return value;
+        }
+
+        return weaver.Weave(targetType, value, descriptor?.DisplayName);
+    }
+
+    /// <summary>判断类型是否由注入点自行包装（延迟、工厂或集合），这类结果不直接织入。</summary>
+    private static bool IsWrapped(Type type)
+    {
+        if (type.IsArray)
+        {
+            return true;
+        }
+
+        if (!type.IsGenericType)
+        {
+            return false;
+        }
+
+        var definition = type.GetGenericTypeDefinition();
+        return definition == typeof(Lazy<>)
+            || definition == typeof(ObjectFactory<>)
+            || definition == typeof(IEnumerable<>);
+    }
+
+    private object? ResolveByTypeCore(
         Type targetType,
         ParameterInfo? parameter,
         string? qualifier,
@@ -643,13 +702,17 @@ public sealed class DefaultBeanActivator : IBeanActivator
     /// 返回数组而不是 <c>List&lt;T&gt;</c>：数组同时满足
     /// <c>IEnumerable&lt;T&gt;</c>，是与后端能力无关的最小形态。
     /// </remarks>
-    private static object CreateSequence(Type inner, IActivationContext context)
+    private object CreateSequence(Type inner, IActivationContext context)
     {
         var all = context.Container.ResolveAll(inner);
         var array = Array.CreateInstance(inner, all.Count);
         for (var i = 0; i < all.Count; i++)
         {
-            array.SetValue(all[i], i);
+            // 注入路径不经过 AopContainerView（后端给的是自己的视图），因此在这里补织入。
+            // 织入器按目标实例记忆化，与容器层重复调用也只会得到一个代理。
+            array.SetValue(
+                Aspects is { IsEnabled: true } weaver ? weaver.Weave(inner, all[i]) : all[i],
+                i);
         }
 
         return array;

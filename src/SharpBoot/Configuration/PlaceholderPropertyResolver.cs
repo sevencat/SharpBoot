@@ -66,11 +66,30 @@ public sealed class PlaceholderPropertyResolver : IConfigurationValueResolver
     /// <summary>使用的配置视图。</summary>
     public IConfigurationView Configuration => _configuration;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// 解析配置文本；整串只有一个占位符且目标类型无法由文本构造时，按配置节绑定。
+    /// </summary>
+    /// <param name="text">配置文本。</param>
+    /// <param name="targetType">目标类型。</param>
+    /// <param name="memberDescription">用于错误定位的成员描述。</param>
+    /// <returns>解析结果。</returns>
+    /// <exception cref="InjectionException">无法解析或绑定失败。</exception>
+    /// <remarks>
+    /// 复杂对象（<c>Endpoint</c>、<c>List&lt;Endpoint&gt;</c>、<c>Dictionary&lt;string,T&gt;</c>）
+    /// 没有「字符串 → 类型」的转换器，只能按配置节绑定，见 <see cref="TryBindSection"/>。
+    /// </remarks>
     public object? Resolve(string text, Type targetType, string memberDescription)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(targetType);
+
+        if (TryBindSection(text, _configuration, targetType, out var bound, out var bindError))
+        {
+            return bindError is null
+                ? bound
+                : throw new InjectionException(
+                    $"{memberDescription} 无法把配置节绑定到 {targetType.Name}：{bindError}");
+        }
 
         var resolved = ResolveText(text, memberDescription, []);
         if (resolved is null)
@@ -180,17 +199,35 @@ public sealed class PlaceholderPropertyResolver : IConfigurationValueResolver
             _ => _withFallback,
         };
 
+        if (TryBindSection(text, view, targetType, out var bound, out var bindError))
+        {
+            if (bindError is null)
+            {
+                return bound;
+            }
+
+            // 绑定失败与「键不存在」同属解析失败：让 DefaultValue / IgnoreUnresolvablePlaceholders 继续生效。
+            if (defaultValue is not null)
+            {
+                return ConvertDefault(defaultValue, targetType, memberDescription);
+            }
+
+            if (!ignoreUnresolvable)
+            {
+                throw new InjectionException(
+                    $"{memberDescription} 无法把配置节绑定到 {targetType.Name}：{bindError}"
+                    + "请检查配置键，或设置 [Value] 的 DefaultValue / IgnoreUnresolvablePlaceholders。");
+            }
+
+            return null;
+        }
+
         var resolved = ResolveText(text, view, memberDescription, []);
         if (resolved is null)
         {
             if (defaultValue is not null)
             {
-                return defaultValue is IConvertible || defaultValue.GetType() == targetType
-                    ? defaultValue
-                    : ConfigurationValueConverter.Convert(
-                        Convert.ToString(defaultValue, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
-                        targetType,
-                        memberDescription);
+                return ConvertDefault(defaultValue, targetType, memberDescription);
             }
 
             if (!ignoreUnresolvable)
@@ -204,6 +241,101 @@ public sealed class PlaceholderPropertyResolver : IConfigurationValueResolver
         }
 
         return ApplyExpressionAndConvert(resolved, targetType, memberDescription, text);
+    }
+
+    /// <summary>把 <c>[Value]</c> 的缺省值调整到目标类型。</summary>
+    /// <param name="defaultValue">声明的缺省值。</param>
+    /// <param name="targetType">目标类型。</param>
+    /// <param name="memberDescription">用于错误定位的成员描述。</param>
+    /// <returns>可直接注入的值。</returns>
+    /// <remarks>目标类型是复杂对象且缺省值已经匹配时直接返回，不尝试文本转换。</remarks>
+    private static object? ConvertDefault(object defaultValue, Type targetType, string memberDescription)
+        => defaultValue is IConvertible || targetType.IsInstanceOfType(defaultValue)
+            ? defaultValue
+            : ConfigurationValueConverter.Convert(
+                Convert.ToString(defaultValue, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
+                targetType,
+                memberDescription);
+
+    /// <summary>
+    /// 若「整串只有一个占位符」且目标类型需要按配置节绑定，则执行绑定。
+    /// </summary>
+    /// <param name="text">配置文本。</param>
+    /// <param name="view">用于读取的配置视图。</param>
+    /// <param name="targetType">目标类型。</param>
+    /// <param name="value">绑定结果；失败时为 <see langword="null"/>。</param>
+    /// <param name="error">失败原因；成功时为 <see langword="null"/>。</param>
+    /// <returns>已走配置节绑定路径返回 <see langword="true"/>；应回退到文本转换返回 <see langword="false"/>。</returns>
+    /// <remarks>
+    /// <para>
+    /// 判定顺序（尽量保持既有行为不变）：
+    /// </para>
+    /// <list type="number">
+    /// <item>不是单占位符，或目标类型不可绑定 → 不处理。</item>
+    /// <item>占位符指向的键是叶子值且目标类型能由文本构造 → 不处理（走原有的逗号/标量转换）。</item>
+    /// <item>其余情况（分组节点、或目标类型无字符串转换器）→ 按配置节绑定。</item>
+    /// </list>
+    /// </remarks>
+    private static bool TryBindSection(
+        string text,
+        IConfigurationView view,
+        Type targetType,
+        out object? value,
+        out string? error)
+    {
+        value = null;
+        error = null;
+
+        if (!TryGetSinglePlaceholder(text, out var key) || !ConfigurationBinder.CanBind(targetType))
+        {
+            return false;
+        }
+
+        var leaf = view.GetValue(key);
+        if (leaf is not null && ConfigurationValueConverter.CanConvertFromString(targetType))
+        {
+            return false;
+        }
+
+        var result = ConfigurationBinder.Bind(view, key, targetType);
+        if (!result.Succeeded)
+        {
+            error = result.Error ?? "绑定结果为空";
+            return true;
+        }
+
+        value = result.Value;
+        return true;
+    }
+
+    /// <summary>
+    /// 判断文本是否恰好是一个 <c>${key}</c> 占位符（可带缺省值），并取出键。
+    /// </summary>
+    /// <param name="text">配置文本。</param>
+    /// <param name="key">键名。</param>
+    /// <returns>是单个占位符返回 <see langword="true"/>。</returns>
+    private static bool TryGetSinglePlaceholder(string text, out string key)
+    {
+        key = string.Empty;
+
+        if (!text.StartsWith(PlaceholderPrefix, StringComparison.Ordinal)
+            || !text.EndsWith(PlaceholderSuffix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var inner = text[PlaceholderPrefix.Length..^PlaceholderSuffix.Length];
+
+        // 含嵌套占位符或内部还有右花括号时，不是「单一占位符」。
+        if (inner.Contains(PlaceholderPrefix, StringComparison.Ordinal)
+            || inner.Contains(PlaceholderSuffix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var separator = inner.IndexOf(':', StringComparison.Ordinal);
+        key = separator < 0 ? inner : inner[..separator];
+        return key.Length > 0;
     }
 
     /// <summary>
