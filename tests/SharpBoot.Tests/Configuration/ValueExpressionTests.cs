@@ -117,4 +117,41 @@ public sealed class ValueExpressionTests
 
         Assert.Equal(3, resolver.Resolve("#{{1, 2, 3}.count()}", typeof(int), "Count"));
     }
+
+    [Fact]
+    public void 冒号是默认值分隔符而非路径分隔符()
+    {
+        var resolver = CreateResolver();
+
+        // 点号才是推荐的路径写法。
+        Assert.Equal("demo", resolver.Resolve("${app.name}", typeof(string), "Name"));
+
+        // 写成冒号路径时：键变成 "app"（取不到值）、默认值 "name"，
+        // 而 "app:name" 恰好是真实键 —— 这几乎必然是笔误，因此直接报错而不是静默注入 "name"。
+        var error = Assert.Throws<InjectionException>(
+            () => resolver.Resolve("${app:name}", typeof(string), "Name"));
+
+        Assert.Contains("默认值分隔符", error.Message, StringComparison.Ordinal);
+        Assert.Contains("app.name", error.Message, StringComparison.Ordinal);   // 给出正确写法
+    }
+
+    [Fact]
+    public void 合法默认值不会因为同名分组节点而报错()
+    {
+        var resolver = CreateResolver();
+
+        // "app" 确实是分组节点，但 "app:unknown" 不是真实键，因此默认值照常生效。
+        Assert.Equal(
+            "unknown",
+            resolver.Resolve("${app:unknown}", typeof(string), "Name"));
+    }
+
+    [Fact]
+    public void 冒号默认值在键存在时不生效()
+    {
+        var resolver = CreateResolver();
+
+        // 键存在 → 用配置值，忽略默认值。
+        Assert.Equal(8080, resolver.Resolve("${app.port:9999}", typeof(int), "Port"));
+    }
 }

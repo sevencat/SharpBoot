@@ -170,7 +170,14 @@ builder.Host.UseServiceProviderFactory(
 | `Singleton` / `Scoped` / `Transient` | `Singleton` / `Scoped` / `Prototype` |
 | `ImplementationInstance` | 工厂直接返回该实例 |
 | `ImplementationFactory` | 工厂调用用户委托，参数是当前作用域的 `IServiceProvider` |
-| `ImplementationType` | 交给激活器按构造器注入；`Descriptor` 为 null |
+| `ImplementationType` | 工厂调用 **`ActivatorUtilities.CreateInstance`**；`Descriptor` 为 null |
+
+**为什么 `ImplementationType` 交给 `ActivatorUtilities` 而不是自家激活器**：
+框架服务普遍有多个构造器重载与可选依赖，`ActivatorUtilities` 的「选可解析参数最多的构造器、
+可选参数留空」是它们的既定前提。自研复刻既脆弱又容易踩空——实测把
+`LoggerFactory`、`OptionsFactory<>` 交给反射构造会因为在特定参数上注入 `null` 而在框架内部抛
+`NullReferenceException`，或在 DryIoc 注册开放泛型时直接抛
+`UnableToSelectSinglePublicConstructorFromMultiple`。
 
 **与扫描注册的关键差异**（写进文档而不是猜）：
 
@@ -405,16 +412,45 @@ StartA.Start → StartB.Start                 ← 启动钩子在全部预实例
 ```
 app.Dispose()
   → 单例按「创建顺序的逆序」逐个执行 [PreDestroy] → DestroyMethod
-  → 容器 Dispose（释放 IDisposable）
+  → 容器 Dispose（释放 IDisposable 实例）
 ```
 
 单个销毁回调失败只记 `SB1017`，不中断其它资源释放；重复 `Dispose()` 只执行一次。
 
-**已知缺陷**：`[PreDestroy]` / `DestroyMethod` 目前**只对单例执行**。
-根因在 `DefaultBeanActivator.Activate` 只把 `BeanLifetime.Singleton` 加入 `_managed`。
-Scoped 与原型因此只走容器的 `IDisposable.Dispose`，注解声明的销毁回调被静默跳过——
-这与 Spring（Scoped 在作用域关闭时执行 `@PreDestroy`）不一致，且因为 `Dispose` 仍在调用，
-问题容易被掩盖。修复方向与语义选择见任务 `sharpboot-272972.33`。
+**三种生命周期的销毁归属**（双后端实测一致）：
+
+| 生命周期 | 触发点 | 注解回调 | `IDisposable` |
+|---|---|---|---|
+| `Singleton` | `app.Dispose()` | 引擎 `Shutdown` 逆序执行 | 容器释放（在回调之后） |
+| `Scoped` | `scope.Dispose()` | 后端在作用域释放时回调 `IBeanReleaser` | 容器释放（在回调之后） |
+| `Prototype` | 不触发 | 不执行 | 不释放（与 Spring 一致） |
+
+**为什么 Scoped 要经 `IBeanReleaser`**：实例的存活期由作用域决定，只有后端知道「某个作用域正在释放」。
+因此新增可选接口 `IBeanReleaser`（而不是给 `IBeanActivator` 加方法，避免破坏第三方实现），
+后端检测到激活器实现了它才回调。
+
+两个后端把「作用域释放」统一收成一个轻量释放句柄（Autofac 的 `AutofacReleaseHandle`、
+DryIoc 的 `ScopedReleaseHandle`），句柄内部固定做两件事：
+
+1. 执行注解回调（`[PreDestroy]` → `DestroyMethod`）；
+2. `IDisposable.Dispose()`。
+
+挂载点各用所在容器的原生能力：Autofac 用 `ILifetimeScope.Disposer.AddInstanceForDisposal`，
+DryIoc 用 `IScope.TrackDisposable` 并给出**递减的 disposalOrder**（保证回调先于 `Dispose`）。
+两边的容器都把句柄按「后创建先释放」的顺序弹出，因此顺序不需要额外编排。
+
+**根容器也是一个作用域**，这条设计让上面这套机制不必区分根与子作用域：根作用域同样有
+`Disposer` / `IScope`，从根解析的 Scoped 实例就挂在根上，随容器释放。
+早期版本为了「根上解析 Scoped 必须报错」额外维护了类型集合、四路径拦截与固定作用域 tag，
+现在这些全部删除。
+
+**Autofac 的 `Ownership = ExternallyOwned` 坑**：本项目用
+`RegistrationBuilder.ForDelegate` 注册工厂委托，该 API 产生的注册**不保证**由 Autofac 释放实例
+（实测 Scoped 组件会被判定为 `ExternallyOwned`，作用域释放时不会 dispose）。
+两个后端因此都显式声明「外部所有」（DryIoc 侧是 `Reuse.Transient`），释放只由上面的句柄负责，
+避免「容器 dispose 一次 + 句柄 dispose 一次」的双重释放。
+顺带说明：`builder.Register(lambda)` 的泛型参数会由 lambda 返回类型推导为 `object`，
+同样导致 Autofac 按 `object` 判断可释放性而漏掉释放，这也是改用 `ForDelegate` 并显式给出实现类型的原因。
 
 
 ### 4.7 AOP
@@ -552,7 +588,7 @@ sealed class MsLogger(ILogger logger) : ISharpBootLogger
 - 为什么不做成「注册一个字典服务」：字典的键集合取决于注册表，而注册在容器构建前才确定；
   在激活期按需构造既避免了时序问题，也不需要在后端里表达「聚合键」。
 
-### 5.6 容器自注入与 Scoped 根容器拦截
+### 5.6 容器自注入与根容器作用域
 
 **`IContainer` / `IServiceScope` 可注入**，等价于 Autofac 的 `ILifetimeScope` 可注入、
 Spring 的 `ApplicationContext` 可注入。
@@ -564,31 +600,62 @@ Spring 的 `ApplicationContext` 可注入。
 | 注入（构造器/属性/方法） | `DefaultBeanActivator.ResolveByType` 直接返回 `context.Container` |
 | 应用层 `Resolve`/`ResolveOptional` | `SelfResolvingContainerView`（引擎最外层装饰器，`CreateScope` 也包一层） |
 
-不走注册的理由有两条，都是硬的：
-
-1. **循环**：容器必须先于容器存在，把 `IContainer` 注册进后端等于让后端构造自己。
-2. **后端不一致**：`DryIoc` 的 `Scoped` 在根容器上必然抛 `NoCurrentScope`，
-   若把这两个类型注册成 `Scoped`，根容器里的单例就注入不到；注册成 `Singleton` 又会让
-   Scoped 组件拿到根视图。
+不走注册的理由是硬的：**循环**——容器必须先于容器存在，把 `IContainer` 注册进后端
+等于让后端构造自己。原先还有一条「后端注册成 `Scoped` 时根容器取不到」的理由，
+已随下面的根作用域语义消失。
 
 语义：注入到的是**当前作用域的视图**（Scoped 组件拿到自己所在作用域，Singleton 拿到根容器）。
 `IServiceScope` 是**不拥有**作用域的包装——`Dispose` 它不会拆掉真实作用域，
 否则一个 Bean 里的 `using` 就能把整个应用的作用域拆掉。
 
-**根容器解析 Scoped 一律抛 `InjectionException`**，两个后端统一：
+#### 根容器本身就是一个作用域
 
-| 后端 | 原生行为 | 拦截后 |
-|---|---|---|
-| Autofac | 静默把根容器当作用域，返回永久实例 | 抛 `InjectionException` |
-| DryIoc | `Resolve` 抛 `NoCurrentScope`；`ResolveOptional` 静默返回 `null` | 抛 `InjectionException` |
+根容器被当作一个作用域参与 Scoped 缓存，而不是特判成 Singleton、也不是直接报错：
 
-必须在**四条路径**上都拦：两个后端的 `Resolve`、`ResolveOptional`，以及**激活上下文**——
-注入走的是 `IActivationContext.Resolve`，绕过了容器视图，而「单例捕获 Scoped」正是走这条路。
-Autofac 用子作用域 tag（`SharpBoot.Scope`）区分根容器；DryIoc 用 `IResolverContext.CurrentScope is null`。
+| 解析位置 | Scoped 结果 |
+|---|---|
+| 根容器（`app.Container.Resolve<T>()`） | 应用生命周期内唯一一份，容器释放时一起释放 |
+| `CreateScope()` 出来的作用域 | 每个作用域各一份，随该作用域释放 |
+| Singleton 内部注入 Scoped 依赖 | 拿到根作用域那一份（单例的生命周期就是根作用域） |
 
-代价（刻意）：**单例不能依赖 Scoped 组件**。这是「明确失败优于静默半正确」的直接体现：
-半正确的单例持有 DbContext 会表现为「偶发脏数据 / 跨请求状态」，比启动期报错难排查几个数量级。
-需要「单例用到 Scoped」时改为依赖 `IContainer` 按需开作用域。
+这与 Autofac 原生行为一致（根 `ILifetimeScope` 本来就是作用域），
+也与 DryIoc 官方为同一场景提供的 `ScopedOrSingleton` 等价：**从根解析 Scoped 不是错误，
+而是「拿到全局那一份」**。早期版本在根上解析 Scoped 一律抛 `InjectionException`，
+并在两个后端的 `Resolve`/`ResolveOptional` 与激活上下文四条路径上装守卫；
+根变成作用域后这套守卫（`AutofacScopedGuard`、`DryIocScopedGuard`、Scoped 类型集合、
+固定作用域 tag）已全部删除——根与子作用域共用同一套释放句柄，见 §4.6。
+固定 tag 还带来一个副作用：Autofac 会拒绝祖先链上出现重复 tag 的作用域，
+于是「作用域里再开作用域」会直接抛异常；现在改用匿名 tag。
+
+代价（刻意）：**单例捕获的 Scoped 是根作用域那一份**，它比任何请求作用域都长寿。
+在 ASP.NET Core 里这等价于「单例缓存的 Scoped 服务跨请求共享」——若那是 `DbContext`
+之类的每请求状态，行为一定是错的。需要每请求一份时注入 `IContainer`（或
+`IServiceScopeFactory`）按需开作用域，不要直接把 Scoped 塞进单例。
+框架不禁止这种写法，是因为它与两个后端原生的容器语义一致，禁止反而要额外发明一套规则。
+
+#### 实例唯一性由框架自己保证（仅 DryIoc）
+
+Autofac 直接用 `InstancePerLifetimeScope`，根作用域天然存在，不需要额外处理。
+DryIoc 侧则必须绕开 `Reuse`：
+
+- 一条注册会向多个服务键暴露（无名键、名称键、内部集合键）。若这些键指向同一个
+  `Factory`，DryIoc 会用同一个 FactoryID 向 SingletonScope 写两次，解析时抛
+  `An item with the same key has already been added`——真实 ASP.NET Core 宿主注册
+  Options 配置器时必现。
+- 若改成「每个服务键一个独立 Factory」，DryIoc 又会为每个键各建一份实例，
+  破坏「同一 Bean 从任何键取都是同一实例」，`IOptions<T>` 这类单例会被创建多次。
+
+因此 DryIoc 后端一律 `Reuse.Transient`，实例缓存交给 `DryIocInstanceStore`：
+单例一份、Scoped 按作用域键一份（根用哨兵键）、Prototype 不缓存且创建失败不缓存。
+内部集合键、名称键挂在私有包装类型 `InstanceSlot<T>` 上，而不是直接挂在 `T` 上——
+DryIoc 的 `IEnumerable<T>` 收集器会把 `T` 的**所有**注册（含带键的）都算进去，
+辅助键直接挂在 `T` 上会污染框架集合解析。
+
+释放同样自己做：两个后端各有一个轻量句柄（Autofac 的 `AutofacReleaseHandle`、
+DryIoc 的 `ScopedReleaseHandle`），先执行 `[PreDestroy]` 等注解回调，再 `IDisposable.Dispose`。
+Autofac 侧句柄挂到 `ILifetimeScope.Disposer`，根与子作用域共用同一路径；
+DryIoc 侧由 `DryIocInstanceStore` 按作用域键缓存并在 `ReleaseScope` 时移除实例，
+容器释放时 `DryIocContainerView` 先释放上下文，再回调 `releaseSingletons`。
 
 ### 5.7 `[Lazy]` 与 `[PostConstruct]` 的组合
 
@@ -666,6 +733,7 @@ Autofac 用子作用域 tag（`SharpBoot.Scope`）区分根容器；DryIoc 用 `
 - 整体只有一个占位符时**按目标类型转换**（`int`/`bool`/`List<T>`/`Dictionary<,>`/枚举/`TimeSpan` 等），与文本混排时按 `string` 处理。
 - 环境变量模式三选一：`Never` / `Fallback`（配置优先）/ `Override`（环境变量优先）。
 - 解析失败：`IgnoreUnresolvablePlaceholders=true` 返回 `null`，否则抛异常，消息包含目标成员、键名与已尝试的配置源。
+- 冒号作路径分隔符的笔误会被拦下（见 §6.2.1 末尾），不再静默注入默认值。
 
 ### 6.2.1 复杂对象与集合形态
 
@@ -696,6 +764,10 @@ Autofac 用子作用域 tag（`SharpBoot.Scope`）区分根容器；DryIoc 用 `
 | `IReadOnlyList<T>` / `IReadOnlyCollection<T>` | ✅ | ✅ |
 | `Dictionary<string,V>` / `IDictionary<string,V>` / `IReadOnlyDictionary<string,V>` | ❌ | ✅ |
 
+**JSON 数组与「按下标对象」等价**：Microsoft 的配置提供者把数组展平成 `<path>:0`、`<path>:1`
+子节点，视图层看到的与手写 `{"0": ...}` 完全相同，因此绑定器只需实现「下标子节点」一种形态，
+数组自然可用（含对象数组与 `int[][]` 这类嵌套数组）。这也是推荐写法。
+
 约定与限制：
 
 - 集合统一返回 `List<T>`：它同时满足上面所有列表接口，因此声明成接口也能直接赋值。
@@ -704,14 +776,27 @@ Autofac 用子作用域 tag（`SharpBoot.Scope`）区分根容器；DryIoc 用 `
 - 绑定失败与「键不存在」同一处理：先 `DefaultValue`，再 `IgnoreUnresolvablePlaceholders`，最后抛异常。
 - 绑定是**整体成功或整体失败**，不返回半绑定实例（与 §6.1.1 一致）。
 
+**占位符的冒号陷阱**：`${a:b}` 的 `:` 是默认值分隔符，不是路径分隔符（与 Spring 一致）。
+写成 `${app:name}` 会被解析成「键 `app`，默认值 `name`」。路径请用点号（`${app.name}`），
+视图层三种层级分隔符等价。
+
+这种笔误会被**明确拦下**而不是静默错值：当下面四条同时成立时抛 `InjectionException`，并给出点号写法提示：
+
+1. 键取不到值；
+2. 声明了默认值，且默认值不含 `:`（含冒号时无法区分路径与复杂默认值）；
+3. `键:默认值` 拼起来恰好是真实存在的配置键。
+
+其中第 3 条提供「本意就是该路径」的直接证据，因此 `${app.name:unknown}` 这类合法默认值不受影响
+（`app:unknown` 不是真实键）。
+
 ### 6.2.2 `.env` 文件
 
 `DotEnvConfigurationView` 是**零依赖**的 dotenv 解析器：不碰任何配置库，只做纯文本解析。
 
 - 语法：`KEY=VALUE`、`#` 注释（整行与行尾）、可选 `export` 前缀、单/双引号、
   双引号内 `\n` `\t` `\"` `\\`、值中 `${NAME}` 引用同文件先前定义的键。
-- 键查找与 `EnvironmentConfigurationView` 一致：先原名（大小写不敏感），再按 `app.name → APP_NAME`
-  标准转换，因此 `APP_NAME=booking` 能被 `${app.name}` 命中。
+- 键查找三级：先原名（大小写不敏感），再按 `app.name → APP_NAME` 标准转换，最后宽松匹配
+  （忽略 `-` 与 `_`）。因此 `APP_NAME=booking` 能被 `${app.name}` 命中。
 - 接入方式：`new PropertySourceResolver().AddDotEnv(basePath)` 注册 `*.env` 加载器；
   `AddMicrosoftSources` 也已调用它，用 `asSharpBootView` 的路径不需要额外配置。
 - 文件不存在时返回 `null`，由 `[PropertySource(..., Optional = true)]` 决定报错还是跳过。

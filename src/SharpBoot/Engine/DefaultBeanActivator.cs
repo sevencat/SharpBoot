@@ -19,7 +19,7 @@ namespace SharpBoot.Engine;
 /// 本类只保证「构造 + 注入」完成。
 /// </para>
 /// </remarks>
-public sealed class DefaultBeanActivator : IBeanActivator
+public sealed class DefaultBeanActivator : IBeanActivator, IBeanReleaser
 {
     private static readonly AsyncLocal<ActivationState?> State = new();
 
@@ -52,6 +52,49 @@ public sealed class DefaultBeanActivator : IBeanActivator
     {
         ArgumentNullException.ThrowIfNull(invoker);
         _lifecycle = invoker;
+    }
+
+    /// <summary>
+    /// 执行一个 Scoped 实例的销毁回调。由容器后端在作用域释放时调用。
+    /// </summary>
+    /// <param name="instance">被释放的实例。</param>
+    /// <param name="registration">对应的注册声明。</param>
+    /// <remarks>
+    /// <para>
+    /// 单例不走这里：它们的销毁由 <see cref="Shutdown"/> 统一按逆序执行，
+    /// 以保证「后创建的先销毁」这一与依赖关系一致的顺序。
+    /// </para>
+    /// <para>
+    /// 原型同样不走这里——与 Spring 一致，容器不跟踪 prototype 的销毁
+    /// （实例的 <see cref="IDisposable.Dispose"/> 仍由宿主自行负责）。
+    /// </para>
+    /// </remarks>
+    void IBeanReleaser.Release(object instance, BeanRegistration registration)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        ArgumentNullException.ThrowIfNull(registration);
+
+        // 模块手工登记的注册没有元数据，也就没有声明的销毁回调。
+        if (registration.Descriptor is not { } descriptor)
+        {
+            return;
+        }
+
+        try
+        {
+            _lifecycle.Destroy(instance, descriptor);
+        }
+        catch (Exception ex)
+        {
+            // 容器的释放流程不能因为一个 Bean 出错而中断。
+            _diagnostics?.Write(new SharpBootDiagnostic
+            {
+                Level = SharpBootDiagnosticLevel.Error,
+                Code = DiagnosticCodes.LifecycleCallbackFailed,
+                Message = $"{descriptor.DisplayName} 销毁失败：{ex.Message}",
+                Source = descriptor.ImplementationType,
+            });
+        }
     }
 
     /// <summary>
@@ -170,7 +213,8 @@ public sealed class DefaultBeanActivator : IBeanActivator
             // 后置处理器可能替换实例，因此必须使用它的返回值。
             var initialized = _lifecycle.Initialize(instance, descriptor, context.RequestedService);
 
-            // 只为单例登记销毁回调：原型的生命周期由容器托管，应用层不应统一逆序释放。
+            // 只为单例登记销毁回调：Scoped 的存活期由作用域决定，交给后端在作用域释放时
+            // 通过 IBeanReleaser 回调；原型与 Spring 一致不跟踪销毁。
             if (registration.Lifetime == BeanLifetime.Singleton)
             {
                 lock (_managedLock)
@@ -204,23 +248,48 @@ public sealed class DefaultBeanActivator : IBeanActivator
     /// <param name="registration">注册声明。</param>
     /// <param name="context">激活上下文。</param>
     /// <returns>实例。</returns>
+    /// <remarks>
+    /// <para>
+    /// 这类注册来自宿主 / <c>IServiceCollection</c>（见 docs/decisions.md §1.3），
+    /// 没有扫描期元数据，因此拿不到 <c>[Autowired(Required = false)]</c> 这类声明。
+    /// 语义与 <c>ActivatorUtilities</c> 对齐：
+    /// </para>
+    /// <list type="bullet">
+    /// <item>能从容器解析的参数 → 注入；</item>
+    /// <item>解析不到但参数有默认值 → 用默认值；</item>
+    /// <item>解析不到、无默认值、且是<b>框架服务</b>（见下）→ 用该类型的默认值（引用类型为 <see langword="null"/>）。</item>
+    /// </list>
+    /// <para>
+    /// 之所以对「框架服务」放宽：真实宿主会注册大量可空依赖的提供者
+    /// （例如 <c>EventLogLoggerProvider(EventLogSettings settings)</c>，未启用时 settings 不注册）。
+    /// 若一律按必填处理，宿主启动就会失败——这是标准 DI 容器都不会做的。
+    /// 用户自己的类型仍然按必填处理，以免掩盖真正的配置缺失。
+    /// </para>
+    /// </remarks>
     private object CreateWithoutDescriptor(BeanRegistration registration, IActivationContext context)
     {
         var type = registration.ImplementationType;
-        var constructor = SelectConstructor(type);
+
+        // 与 ActivatorUtilities 一致：挑「能解析参数最多」的公开构造器，而不是参数最多的。
+        // 框架服务常有多个重载（例如 LoggerFactory 有 1 参和 4 参两个），
+        // 参数最多的那个往往依赖未注册的可选服务，硬选它会失败。
+        var constructor = SelectDependencyConstructor(type, context);
         var parameters = constructor.GetParameters();
         var arguments = new object?[parameters.Length];
 
         for (var i = 0; i < parameters.Length; i++)
         {
+            var parameter = parameters[i];
+            var required = !IsFrameworkService(parameter.ParameterType);
+
             arguments[i] = ResolveByType(
-                parameters[i].ParameterType,
-                parameters[i],
+                parameter.ParameterType,
+                parameter,
                 qualifier: null,
                 descriptor: null,
                 context,
-                required: true,
-                displayName: $"{type.Name}.{parameters[i].Name}");
+                required,
+                displayName: $"{type.Name}.{parameter.Name}");
         }
 
         try
@@ -232,6 +301,77 @@ public sealed class DefaultBeanActivator : IBeanActivator
             throw new ActivationException(
                 $"创建 {type.FullName} 时构造器抛出异常：{ex.InnerException.Message}", ex.InnerException);
         }
+    }
+
+    /// <summary>
+    /// 选择「能解析参数最多」的公开构造器，用于无元数据的注册。
+    /// </summary>
+    /// <param name="type">实现类型。</param>
+    /// <param name="context">激活上下文。</param>
+    /// <returns>选中的构造器。</returns>
+    /// <exception cref="ActivationException">没有公开构造器。</exception>
+    /// <remarks>
+    /// 规则与 <c>ActivatorUtilities</c> 对齐：按「参数可解析或可空」的数量降序，
+    /// 相同则取参数较少者（更保守）。不消耗实例：判断只用
+    /// <see cref="IContainer.IsRegistered"/> 与 <see cref="IContainer.CountRegistrations"/>。
+    /// </remarks>
+    private static ConstructorInfo SelectDependencyConstructor(Type type, IActivationContext context)
+    {
+        var constructors = type.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
+        if (constructors.Length == 0)
+        {
+            throw new ActivationException(
+                $"类型 {type.FullName} 没有公开构造器；请改用 @Bean 工厂方法注册。");
+        }
+
+        if (constructors.Length == 1)
+        {
+            return constructors[0];
+        }
+
+        return constructors
+            .OrderByDescending(constructor => constructor.GetParameters().Count(
+                parameter => CanResolve(parameter, context)))
+            .ThenBy(constructor => constructor.GetParameters().Length)
+            .First();
+    }
+
+    /// <summary>判断某参数能否被满足：可解析、有默认值，或允许为 null。</summary>
+    /// <param name="parameter">参数。</param>
+    /// <param name="context">激活上下文。</param>
+    /// <returns>能满足返回 <see langword="true"/>。</returns>
+    private static bool CanResolve(ParameterInfo parameter, IActivationContext context)
+    {
+        if (parameter.HasDefaultValue)
+        {
+            return true;
+        }
+
+        var parameterType = parameter.ParameterType;
+        if (!parameterType.IsValueType || Nullable.GetUnderlyingType(parameterType) is not null)
+        {
+            // 引用类型与可空值类型允许注入默认值（null / 空集合）。
+            return true;
+        }
+
+        return context.Container.IsRegistered(ServiceKey.Of(parameterType));
+    }
+
+    /// <summary>
+    /// 判断是否为「框架服务」类型：解析不到时可以安全地传 <see langword="null"/>。
+    /// </summary>
+    /// <param name="type">参数类型。</param>
+    /// <returns>属于框架命名空间返回 <see langword="true"/>。</returns>
+    /// <remarks>
+    /// 只认 <c>Microsoft.Extensions.*</c> / <c>System.*</c> 两类命名空间里的类型。
+    /// 应用自己的类型不在其中，因此「宿主注册的组件缺依赖」仍会明确报错。
+    /// </remarks>
+    private static bool IsFrameworkService(Type type)
+    {
+        var ns = type.Namespace;
+        return ns is not null
+            && (ns.StartsWith("Microsoft.Extensions.", StringComparison.Ordinal)
+                || ns.StartsWith("System.", StringComparison.Ordinal));
     }
 
     private object CreateInstance(ComponentDescriptor descriptor, IActivationContext context)
@@ -542,8 +682,7 @@ public sealed class DefaultBeanActivator : IBeanActivator
         string? displayName = null)
     {
         // 容器自身：返回当前视图，不经过容器解析。
-        // 它们必须先于容器存在，注册进后端只会造成循环，且不同后端对「根容器是否算作用域」
-        // 的处理不一致（DryIoc 的 Scoped 在根容器上直接抛 NoCurrentScope）。
+        // 它们必须先于容器存在，注册进后端只会造成循环。
         // 见 SelfResolvingContainerView 的说明。
         if (qualifier is null)
         {
@@ -634,41 +773,16 @@ public sealed class DefaultBeanActivator : IBeanActivator
         // 无名称限定时先检查候选数量：多个候选属于歧义，需按 [Primary] 或报错处理，
         // 不能像 Autofac 那样静默返回最后一个注册。
         object? instance;
-        if (qualifier is null)
+        try
         {
-            var candidates = context.Container.CountRegistrations(targetType);
-            if (candidates > 1)
-            {
-                instance = context.ResolveOptional(ServiceKey.Of(targetType, ServiceKey.PrimaryName));
-                if (instance is not null)
-                {
-                    return instance;
-                }
-
-                if (parameter?.HasDefaultValue == true)
-                {
-                    return parameter.DefaultValue;
-                }
-
-                if (!required)
-                {
-                    return DefaultFor(targetType);
-                }
-
-                var names = context.Container.ResolveAll(targetType)
-                    .Select(static candidate => candidate.GetType().Name)
-                    .Distinct();
-                throw new InjectionException(
-                    $"{name} 无法注入：{KeyText(targetType)} 有 {candidates} 个候选"
-                    + $"（{string.Join(", ", names)}），且没有 [Primary]。"
-                    + "请用 [Qualifier] 指定名称，或给其中之一标注 [Primary]。");
-            }
-
-            instance = candidates == 0 ? null : context.ResolveOptional(ServiceKey.Of(targetType));
+            instance = ResolveSingle(targetType, qualifier, parameter, context, required, name);
         }
-        else
+        catch (Exception ex) when (!required && ex is not InjectionException)
         {
-            instance = context.ResolveOptional(ServiceKey.Of(targetType, qualifier));
+            // 可选注入点：底层容器抛出的任何解析失败都视为「取不到」，不向上冒泡。
+            // 典型场景是宿主注册的框架服务（例如 DryIoc 对多构造器类型抛
+            // UnableToSelectSinglePublicConstructorFromMultiple），它们缺依赖时应注入默认值。
+            return DefaultFor(targetType);
         }
 
         if (instance is not null)
@@ -690,6 +804,62 @@ public sealed class DefaultBeanActivator : IBeanActivator
         throw new InjectionException(
             $"{name} 无法注入：容器中没有 {KeyText(targetType)}{qualifierHint} 的注册，"
             + "且该注入点要求必填。请检查扫描范围或改为 [Autowired(Required = false)]。");
+    }
+
+    /// <summary>
+    /// 按类型（可选名称）解析单个实例，处理多候选歧义。
+    /// </summary>
+    /// <param name="targetType">目标类型。</param>
+    /// <param name="qualifier">名称限定。</param>
+    /// <param name="parameter">注入参数（用于取构造参数默认值）。</param>
+    /// <param name="context">激活上下文。</param>
+    /// <param name="required">是否必填。</param>
+    /// <param name="name">诊断名。</param>
+    /// <returns>实例；解析不到时返回 <see langword="null"/>。</returns>
+    /// <exception cref="InjectionException">多候选且无 <c>[Primary]</c>。</exception>
+    private static object? ResolveSingle(
+        Type targetType,
+        string? qualifier,
+        ParameterInfo? parameter,
+        IActivationContext context,
+        bool required,
+        string name)
+    {
+        if (qualifier is not null)
+        {
+            return context.ResolveOptional(ServiceKey.Of(targetType, qualifier));
+        }
+
+        var candidates = context.Container.CountRegistrations(targetType);
+        if (candidates <= 1)
+        {
+            return candidates == 0 ? null : context.ResolveOptional(ServiceKey.Of(targetType));
+        }
+
+        var primary = context.ResolveOptional(ServiceKey.Of(targetType, ServiceKey.PrimaryName));
+        if (primary is not null)
+        {
+            return primary;
+        }
+
+        if (parameter?.HasDefaultValue == true)
+        {
+            return parameter.DefaultValue;
+        }
+
+        if (!required)
+        {
+            return DefaultFor(targetType);
+        }
+
+        var names = context.Container.ResolveAll(targetType)
+            .Select(static candidate => candidate.GetType().Name)
+            .Distinct();
+
+        throw new InjectionException(
+            $"{name} 无法注入：{KeyText(targetType)} 有 {candidates} 个候选"
+            + $"（{string.Join(", ", names)}），且没有 [Primary]。"
+            + "请用 [Qualifier] 指定名称，或给其中之一标注 [Primary]。");
     }
 
     private static string KeyText(Type type) => type.FullName ?? type.Name;
@@ -733,14 +903,28 @@ public sealed class DefaultBeanActivator : IBeanActivator
     private object CreateSequence(Type inner, IActivationContext context)
     {
         var all = context.Container.ResolveAll(inner);
-        var array = Array.CreateInstance(inner, all.Count);
-        for (var i = 0; i < all.Count; i++)
+
+        // 逐项防御：宿主会注册大量框架服务，其中某些在特定环境下无法构造
+        // （例如 JsonConsoleFormatter 需要非空的 writer options）。
+        // 集合语义是「能用的都给你」，一项失败不该让整个注入失败——
+        // 这与 MS.DI 逐项解析集合的行为一致。
+        var values = new List<object>(all.Count);
+        foreach (var item in all)
         {
+            if (item is null)
+            {
+                continue;
+            }
+
             // 注入路径不经过 AopContainerView（后端给的是自己的视图），因此在这里补织入。
             // 织入器按目标实例记忆化，与容器层重复调用也只会得到一个代理。
-            array.SetValue(
-                Aspects is { IsEnabled: true } weaver ? weaver.Weave(inner, all[i]) : all[i],
-                i);
+            values.Add(Aspects is { IsEnabled: true } weaver ? weaver.Weave(inner, item) : item);
+        }
+
+        var array = Array.CreateInstance(inner, values.Count);
+        for (var i = 0; i < values.Count; i++)
+        {
+            array.SetValue(values[i], i);
         }
 
         return array;
@@ -815,10 +999,38 @@ public sealed class DefaultBeanActivator : IBeanActivator
             : (T)instance;
     }
 
+    /// <summary>
+    /// 取类型的「默认值」，用于可选注入点解析失败的兜底。
+    /// </summary>
+    /// <param name="type">目标类型。</param>
+    /// <returns>可注入的默认值。</returns>
+    /// <remarks>
+    /// 集合要返回<b>空集合</b>而不是 <see langword="null"/>：框架服务普遍按
+    /// 「<c>IEnumerable&lt;T&gt;</c> 至少有零个元素」编写（例如日志的
+    /// <c>JsonConsoleFormatter(IEnumerable&lt;JsonWriterOptions&gt;)</c>），
+    /// 注入 <see langword="null"/> 会在框架内部触发 <see cref="NullReferenceException"/>。
+    /// 这也与 MS.DI「空集合而非 null」的语义一致。
+    /// </remarks>
     private static object? DefaultFor(Type type)
-        => type.IsValueType && Nullable.GetUnderlyingType(type) is null
-            ? RuntimeHelpers.GetUninitializedObject(type)
-            : null;
+    {
+        if (type.IsValueType && Nullable.GetUnderlyingType(type) is null)
+        {
+            return RuntimeHelpers.GetUninitializedObject(type);
+        }
+
+        if (type.IsArray)
+        {
+            return Array.CreateInstance(type.GetElementType()!, 0);
+        }
+
+        if (type.IsGenericType
+            && type.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+        {
+            return Array.CreateInstance(type.GetGenericArguments()[0], 0);
+        }
+
+        return null;
+    }
 
     private static ConstructorInfo SelectConstructor(Type type)
     {

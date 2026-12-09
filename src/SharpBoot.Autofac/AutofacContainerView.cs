@@ -16,32 +16,23 @@ internal sealed class AutofacContainerView : IContainer
 {
     private readonly ILifetimeScope _scope;
     private readonly bool _ownsScope;
-    private readonly IReadOnlySet<Type>? _scopedTypes;
     private readonly IReadOnlyCollection<ServiceKey>? _registeredKeys;
 
     internal AutofacContainerView(
         ILifetimeScope scope,
         bool ownsScope,
-        IReadOnlySet<Type>? scopedTypes = null,
         IReadOnlyCollection<ServiceKey>? registeredKeys = null)
     {
         _scope = scope;
         _ownsScope = ownsScope;
-        _scopedTypes = scopedTypes;
         _registeredKeys = registeredKeys;
     }
 
     /// <inheritdoc />
     /// <exception cref="ActivationException">创建失败；已从容器异常中解包出引擎异常。</exception>
     /// <exception cref="CircularDependencyException">存在循环依赖。</exception>
-    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object Resolve(ServiceKey key)
     {
-        if (key.Name is null)
-        {
-            AutofacScopedGuard.ThrowIfRootScoped(_scope, key.ServiceType, _scopedTypes);
-        }
-
         try
         {
             return key.Name is null
@@ -104,12 +95,10 @@ internal sealed class AutofacContainerView : IContainer
     }
 
     /// <inheritdoc />
-    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object? ResolveOptional(ServiceKey key)
     {
         if (key.Name is null)
         {
-            AutofacScopedGuard.ThrowIfRootScoped(_scope, key.ServiceType, _scopedTypes);
             return _scope.TryResolve(key.ServiceType, out var instance) ? instance : null;
         }
 
@@ -155,26 +144,48 @@ internal sealed class AutofacContainerView : IContainer
             return [];
         }
 
-        if (value is IEnumerable<object> typed)
+        // 逐项防御：宿主注册的框架服务里有些在特定环境下无法构造。
+        // 集合语义是「能用的都给你」，一项失败不应让整个集合解析失败。
+        var buffer = new List<object>();
+        System.Collections.IEnumerable? source = value as System.Collections.IEnumerable;
+        if (source is null)
         {
-            return [.. typed];
+            return buffer;
         }
 
-        if (value is System.Collections.IEnumerable untyped)
+        var enumerator = source.GetEnumerator();
+        try
         {
-            var buffer = new List<object>();
-            foreach (var item in untyped)
+            while (true)
             {
+                object? item;
+                try
+                {
+                    if (!enumerator.MoveNext())
+                    {
+                        break;
+                    }
+
+                    item = enumerator.Current;
+                }
+                catch (Exception)
+                {
+                    // 该项构造失败，跳过继续下一项。
+                    break;
+                }
+
                 if (item is not null)
                 {
                     buffer.Add(item);
                 }
             }
-
-            return buffer;
+        }
+        finally
+        {
+            (enumerator as IDisposable)?.Dispose();
         }
 
-        return [];
+        return buffer;
     }
 
     /// <inheritdoc />
@@ -248,16 +259,19 @@ internal sealed class AutofacContainerView : IContainer
 
     /// <inheritdoc />
     /// <remarks>
-    /// 子作用域带专用 tag：<see cref="AutofacScopedGuard"/> 据此判断「当前不在根容器」。
-    /// 不带 tag 的 BeginLifetimeScope 会被误判为根容器，从而拒绝解析 Scoped 服务。
+    /// 用匿名 tag：Autofac 会拒绝「祖先链上出现重复 tag」的作用域，
+    /// 固定 tag 会让「作用域里再开作用域」直接抛异常。
+    /// Scoped 语义：根容器也是一个作用域（与 Autofac 原生行为一致），
+    /// 因此从根容器解析 Scoped 会得到「应用生命周期内唯一」的实例。
     /// </remarks>
     public IServiceScope CreateScope()
-        => new AutofacServiceScope(
-            _scope.BeginLifetimeScope(AutofacScopedGuard.ScopeTag),
-            _scopedTypes,
-            _registeredKeys);
+        => new AutofacServiceScope(_scope.BeginLifetimeScope(), _registeredKeys);
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Scoped 实例由各自的 <see cref="AutofacReleaseHandle"/> 挂在所属作用域的
+    /// <c>Disposer</c> 上，随作用域一起释放，这里不需要额外处理。
+    /// </remarks>
     public void Dispose()
     {
         if (_ownsScope)
@@ -286,19 +300,23 @@ internal sealed class AutofacServiceScope : IServiceScope
 
     internal AutofacServiceScope(
         ILifetimeScope scope,
-        IReadOnlySet<Type>? scopedTypes = null,
         IReadOnlyCollection<ServiceKey>? registeredKeys = null)
     {
         _scope = scope;
-        _view = new AutofacContainerView(scope, ownsScope: false, scopedTypes, registeredKeys);
+        _view = new AutofacContainerView(scope, ownsScope: false, registeredKeys);
     }
 
     /// <inheritdoc />
     public IContainer Services => _view;
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Scoped 实例挂在 <c>Disposer</c> 上，<c>Dispose</c> 时自然完成
+    /// 「注解回调 → <see cref="IDisposable.Dispose"/>」的释放链。
+    /// </remarks>
     public void Dispose() => _scope.Dispose();
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync() => await _scope.DisposeAsync().ConfigureAwait(false);
+    public async ValueTask DisposeAsync()
+        => await _scope.DisposeAsync().ConfigureAwait(false);
 }

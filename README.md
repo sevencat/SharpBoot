@@ -7,7 +7,7 @@ Spring Boot 风格的 .NET IoC 注解框架。目标是把 Spring 的那套注�
 ## 当前状态
 
 核心功能已就绪：扫描与条件装配、四种注入位置、生命周期、AOP 织入、配置绑定、表达式引擎、双后端一致性、宿主桥接。
-规格测试 **632 项**全绿（含双后端一致性套件与「文档示例可编译」校验）。
+规格测试 **670 项**全绿（含双后端一致性套件与「文档示例可编译」校验）。
 
 | 文档 | 内容 |
 |---|---|
@@ -137,8 +137,8 @@ public interface IClock { DateTime Now(); }
 - 方法必须无参；允许返回 `void` / `Task` / `ValueTask`，引擎同步等待。
 - 一个类只允许一个 `[PostConstruct]` 方法。
 - **释放时**执行 `[PreDestroy]` → `DestroyMethod`，且按创建顺序**逆序**。
-- ⚠ `[PreDestroy]` / `DestroyMethod` 目前**只对单例生效**，Scoped 与原型不调用
-  （它们的 `IDisposable.Dispose` 仍会执行）。见文末限制清单。
+- 单例在应用关闭时释放；Scoped 在所属作用域释放时执行（根容器也是作用域，随容器释放）。
+- 原型不跟踪销毁（与 Spring 一致），`[PreDestroy]` / `DestroyMethod` 不执行；其 `IDisposable` 的释放不属于框架保证的范围。
 
 ### 作用域：`IServiceScope` 与容器自身都可注入
 
@@ -185,28 +185,25 @@ AddScoped<T>()  →  ServiceLifetime.Scoped  →  BeanLifetime.Scoped
 
 子作用域行为已实测且两后端一致：**同作用域内同一实例、跨作用域不同实例**，作用域释放时回收其托管的可释放对象。
 
-### 从根容器解析 Scoped 会明确失败
+### 从根容器解析 Scoped 得到应用级实例
 
-两个后端已统一：**从根容器解析 Scoped 一律抛 `InjectionException`**，消息提示改用 `IServiceScope`。
+**根容器本身就是一个作用域**，两个后端一致：从根容器解析 Scoped 得到的是
+「应用生命周期内唯一」的一份，容器释放时一起销毁。
 
 ```csharp
-app.Container.Resolve<ScopedBean>();      // ✗ 抛异常
+app.Container.Resolve<ScopedBean>();      // 应用级唯一实例（根作用域）
 
 using var scope = app.Container.CreateScope();
-scope.Services.Resolve<ScopedBean>();     // ✓
+scope.Services.Resolve<ScopedBean>();     // 每个作用域一份
 ```
 
-为什么这样做：
+为什么这样定：
 
-- Autofac 默认把根容器也当作用域，`Resolve<ScopedBean>()` 会**静默成功**并返回一个永久实例。
-  这正是「scoped 被单例捕获」的经典来源——单例里注入 Scoped 依赖不报错，而是让 DbContext 被所有请求共用。
-- DryIoc 原本就抛 `NoCurrentScope`，但它的 `ResolveOptional` 会**静默返回 null**，
-  注入路径正是走 `ResolveOptional`，于是退化成「注入 null」。
-- 因此引擎在两个后端的 `Resolve` / `ResolveOptional` **与激活上下文**里都做了前置拦截，
-  保证四条路径给出同一条可操作的消息。
-
-**副作用（刻意的）**：单例不能依赖 Scoped 组件，构建/解析时会直接报错。
-需要「单例用到 Scoped」时应改为依赖 `IServiceScopeFactory`（`IContainer`）按需开作用域。
+- Autofac 原生就把根 `ILifetimeScope` 当作作用域；DryIoc 官方为同一场景提供
+  `ScopedOrSingleton`。框架采用同一语义，两个后端不需要各自特判。
+- **注意副作用**：单例里注入的 Scoped 依赖会拿到根作用域那一份，生命周期被延长到整个应用。
+  如果那是 `DbContext` 之类的每请求状态，请改为注入 `IContainer`（`IServiceScopeFactory`）
+  按需开作用域，而不是把 Scoped 直接塞进单例。
 
 ### `[Order]` 决定创建顺序，但依赖优先
 
@@ -237,15 +234,16 @@ scope.Services.Resolve<ScopedBean>();     // ✓
 
 | 限制 | 现状 | 说明 |
 |---|---|---|
-| 单例不能依赖 Scoped | 构建或解析时抛 `InjectionException`，防止生命周期被错误延长 | 设计如此，见 §5.6 |
-| 从根容器解析 Scoped | 抛 `InjectionException`，两个后端一致 | 设计如此，见 §5.6 |
+| 单例依赖 Scoped | 单例拿到根作用域的那一份，生命周期被延长到应用结束 | 与 Autofac / DryIoc 原生语义一致，见 §5.6 |
+| 从根容器解析 Scoped | 得到应用级唯一实例（根容器即作用域） | 见 §5.6 |
 | `[Autowired]` 集合注入只支持 `IEnumerable<T>` | 多实现注入请声明 `IEnumerable<T>`；`List<T>`/`IList<T>` 不支持。**字典映射** `IReadOnlyDictionary<string,T>` 支持（注意与 `[Value]` 的集合绑定区分开） | 设计如此，见 §5.5 |
 | 循环依赖 | 构造器环与属性环都直接报错（`CircularDependencyException`，消息含完整链路） | 设计如此，见 §5.3 |
 | 类代理 / 开放泛型代理 | 只支持闭合接口代理 | 设计如此，见 §7.1 |
 | NativeAOT / 裁剪 | 不支持 | 设计如此，见 §10 |
 | DI 注册的类型没有属性注入 | `AddScoped<T>()` 等只有构造器注入；`[Component]` 扫描才有完整能力 | 设计如此，见 §1.3 |
 | 配置键写法 | 大小写、`:`/`.`/`__` 层级分隔、`-`/`_` 单词分隔都互认（`retry-count` ≡ `RetryCount`）；环境变量层只做标准转换 | 设计如此，见 §6.1.1 |
-| Scoped / 原型的销毁回调 | `[PreDestroy]` / `DestroyMethod` **只对单例执行**；`IDisposable.Dispose` 仍会调用 | 待修差异，见 §4.8.3 |
+| 占位符里的 `:` | 是默认值分隔符（`${key:default}`），路径要用点号；把路径写成冒号会被明确报错并提示正确写法 | 设计如此，见 §6.2.1 |
+| 原型 | 不执行 `[PreDestroy]`，也不由容器释放 `IDisposable`——与 Spring 一致，容器不跟踪 prototype 的销毁 | 设计如此，见 §4.8.3 |
 | 四个后端/宿主包互斥 | 同一项目只能引用一个 | 设计如此，见 §1 |
 
 ## 关键设计决定

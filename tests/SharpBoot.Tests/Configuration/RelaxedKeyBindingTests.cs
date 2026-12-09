@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Configuration;
+﻿using Microsoft.Extensions.Configuration;
 using SharpBoot.Abstractions;
 using SharpBoot.Configuration;
 using SharpBoot.Configuration.Microsoft;
@@ -84,7 +84,7 @@ public sealed class RelaxedKeyBindingTests
             ("storage:retry-count", "5"),
             ("storage:max-connections", "20"));
 
-        var options = ConfigurationBinder.BindOrThrow<RelaxedStorageOptions>(view, "storage");
+        var options = SharpBoot.Configuration.ConfigurationBinder.BindOrThrow<RelaxedStorageOptions>(view, "storage");
 
         Assert.Equal("/var/data", options.Root);
         Assert.Equal(5, options.RetryCount);
@@ -98,7 +98,7 @@ public sealed class RelaxedKeyBindingTests
             ("net:primary:retry-count", "3"),
             ("net:endpoints:0:max-connections", "8"));
 
-        var options = ConfigurationBinder.BindOrThrow<RelaxedNetOptions>(view, "net");
+        var options = SharpBoot.Configuration.ConfigurationBinder.BindOrThrow<RelaxedNetOptions>(view, "net");
 
         Assert.NotNull(options.Primary);
         Assert.Equal(3, options.Primary!.RetryCount);
@@ -133,7 +133,7 @@ public sealed class RelaxedKeyBindingTests
         Assert.Equal("5", view.GetValue("storage:RETRY_COUNT"));
         Assert.Equal(["retry-count", "root"], view.GetChildKeys("Storage").OrderBy(static k => k, StringComparer.Ordinal));
 
-        var options = ConfigurationBinder.BindOrThrow<RelaxedStorageOptions>(view, "storage");
+        var options = SharpBoot.Configuration.ConfigurationBinder.BindOrThrow<RelaxedStorageOptions>(view, "storage");
         Assert.Equal(5, options.RetryCount);
     }
 

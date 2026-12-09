@@ -13,8 +13,7 @@ namespace SharpBoot.Host;
 internal sealed class SharpBootServiceIndex
 {
     private readonly HashSet<Type> _serviceTypes;
-    private readonly Dictionary<Type, string> _lastNames;
-    private readonly HashSet<(Type ServiceType, string Name)> _keyed;
+    private readonly Dictionary<Type, string> _lastNames;    private readonly HashSet<(Type ServiceType, string Name)> _keyed;
 
     private SharpBootServiceIndex(
         HashSet<Type> serviceTypes,
@@ -72,20 +71,13 @@ internal sealed class SharpBootServiceIndex
 
         var registrations = new List<BeanRegistration>(services.Count);
 
-        // 无名注册：每条描述符一个注册，同一服务类型多条时额外给最后一条挂「最后注册」名称键。
-        foreach (var group in services.Where(static d => !d.IsKeyedService).GroupBy(static d => d.ServiceType))
+        // 无名注册：每条描述符一个注册。
+        // 同一服务类型的多条注册不再额外挂「最后注册」名称键——那会让 DryIoc 的
+        // IEnumerable<T> 收集到重复项（真实症状：Options 配置器被执行两次而抛重复键）。
+        // 「单个解析返回最后注册」由 SharpBootServiceProvider 取集合末项实现。
+        foreach (var descriptor in services.Where(static d => !d.IsKeyedService))
         {
-            var descriptors = group.ToList();
-            for (var i = 0; i < descriptors.Count; i++)
-            {
-                var keys = new List<ServiceKey> { ServiceKey.Of(group.Key) };
-                if (i == descriptors.Count - 1 && index._lastNames.TryGetValue(group.Key, out var lastName))
-                {
-                    keys.Add(ServiceKey.Of(group.Key, lastName));
-                }
-
-                registrations.Add(Create(descriptors[i], keys, index));
-            }
+            registrations.Add(Create(descriptor, [ServiceKey.Of(descriptor.ServiceType)], index));
         }
 
         // 带键注册：键字符串转成名称键，语义与 [Qualifier] 一致。
@@ -125,10 +117,15 @@ internal sealed class SharpBootServiceIndex
         return false;
     }
 
-    /// <summary>判断某服务类型是否有多条注册（因此需要「最后注册」语义）。</summary>
+    /// <summary>判断某服务类型是否有多条注册（决定「单个解析取最后一个」语义）。</summary>
     /// <param name="serviceType">服务类型。</param>
-    /// <param name="name">「最后注册」使用的名称键。</param>
+    /// <param name="name">保留的占位输出，调用方应忽略其内容。</param>
     /// <returns>有多注册返回 <see langword="true"/>。</returns>
+    /// <remarks>
+    /// 早先这里返回一个「最后注册」的专用名称键，但那会让容器把它当成额外的一次注册，
+    /// 从而在 <c>IEnumerable&lt;T&gt;</c> 里出现重复项（DryIoc 的集合包装器会收带 key 的注册）。
+    /// 现在只作为布尔判断使用，具体取末项由提供者完成。
+    /// </remarks>
     internal bool TryGetLastName(Type serviceType, out string name)
         => _lastNames.TryGetValue(serviceType, out name!);
 
@@ -201,7 +198,13 @@ internal sealed class SharpBootServiceIndex
             return context => factory(ScopedProvider(context, index));
         }
 
-        return null;
+        // ImplementationType：交给 MS.DI 自己的 ActivatorUtilities 构造，而不是引擎的反射构造。
+        // 原因：框架服务有大量重载与可选参数（LoggerFactory、OptionsFactory<> 等），
+        // ActivatorUtilities 的「选可解析参数最多的构造器 + 可选参数留空」是它们的既定依赖，
+        // 用自家激活器复刻既脆弱又容易踩空（例如 IEnumerable<T> 传 null 导致框架内部 NRE）。
+        return descriptor.ImplementationType is { } implementationType
+            ? context => ActivatorUtilities.CreateInstance(ScopedProvider(context, index), implementationType)
+            : null;
     }
 
     /// <summary>为工厂委托构造「当前作用域」的服务提供者。</summary>

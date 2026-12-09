@@ -20,20 +20,22 @@ internal sealed class DryIocContainerView : IContainer
     private readonly IResolverContext _context;
     private readonly DryIocRegistryIndex _index;
     private readonly bool _ownsContext;
+    private readonly Action? _releaseSingletons;
 
     internal DryIocContainerView(
         IResolverContext context,
         DryIocRegistryIndex index,
-        bool ownsContext)
+        bool ownsContext,
+        Action? releaseSingletons = null)
     {
         _context = context;
         _index = index;
         _ownsContext = ownsContext;
+        _releaseSingletons = releaseSingletons;
     }
 
     /// <inheritdoc />
     /// <exception cref="ActivationException">创建失败；已从容器异常中解包出引擎异常。</exception>
-    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object Resolve(ServiceKey key)
     {
         // DryIoc 的集合包装器会把命名注册一并收进来，而 Autofac 只收无名注册。
@@ -49,11 +51,6 @@ internal sealed class DryIocContainerView : IContainer
             return CreateSequence(key.ServiceType.GetElementType()!);
         }
 
-        if (key.Name is null)
-        {
-            DryIocScopedGuard.ThrowIfRootScoped(_context, key.ServiceType, _index);
-        }
-
         try
         {
             return _context.Resolve(key.ServiceType, key.Name, IfUnresolved.Throw);
@@ -66,7 +63,6 @@ internal sealed class DryIocContainerView : IContainer
     }
 
     /// <inheritdoc />
-    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object? ResolveOptional(ServiceKey key)
     {
         if (key.Name is null && !_index.Contains(key) && TryGetSequenceElement(key.ServiceType, out var elementType))
@@ -77,13 +73,6 @@ internal sealed class DryIocContainerView : IContainer
         if (IsUnregisteredArray(key))
         {
             return CreateSequence(key.ServiceType.GetElementType()!);
-        }
-
-        // ReturnDefault 不会抛 NoCurrentScope，而是静默返回 null；
-        // 注入路径大量用它，因此必须前置拦截，否则会退化成「注入 null」。
-        if (key.Name is null)
-        {
-            DryIocScopedGuard.ThrowIfRootScoped(_context, key.ServiceType, _index);
         }
 
         try
@@ -142,13 +131,27 @@ internal sealed class DryIocContainerView : IContainer
             return [];
         }
 
+        // 实例槽类型：内部标记键挂在它上面，因此 IEnumerable<T> 不会被辅助键污染。
+        var slotType = typeof(InstanceSlot<>).MakeGenericType(serviceType);
+
         var items = new List<object>(keys.Count);
         foreach (var key in keys)
         {
-            var item = _context.Resolve(serviceType, key, IfUnresolved.ReturnDefault);
-            if (item is not null)
+            // 逐项防御：宿主注册的框架服务里有些在特定环境下无法构造
+            // （例如 JsonConsoleFormatter 需要非空 writer options）。
+            // 集合语义是「能用的都给你」，一项失败不应让整个集合解析失败。
+            try
             {
-                items.Add(item);
+                var item = _context.Resolve(slotType, key, IfUnresolved.ReturnDefault);
+                if (item is not null)
+                {
+                    items.Add(item);
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // 跳过无法构造的项（可能是 ContainerException，也可能是引擎抛出的
+                // ActivationException / InjectionException）。
             }
         }
 
@@ -224,11 +227,23 @@ internal sealed class DryIocContainerView : IContainer
         => new DryIocServiceScope(_context.OpenScope(), _index);
 
     /// <inheritdoc />
+    /// <remarks>
+    /// 释放顺序：先让 DryIoc 走完作用域/容器释放（触发 <c>[PreDestroy]</c> 与作用域级
+    /// <see cref="ScopedReleaseHandle"/>），再由 <see cref="_releaseSingletons"/> 清空单例缓存
+    /// 并 dispose 单例实例——顺序不能反，回调里可能还要用资源。
+    /// </remarks>
     public void Dispose()
     {
         if (_ownsContext)
         {
-            _context.Dispose();
+            try
+            {
+                _context.Dispose();
+            }
+            finally
+            {
+                _releaseSingletons?.Invoke();
+            }
         }
     }
 
@@ -237,7 +252,14 @@ internal sealed class DryIocContainerView : IContainer
     {
         if (_ownsContext)
         {
-            await _context.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await _context.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _releaseSingletons?.Invoke();
+            }
         }
     }
 
@@ -268,15 +290,14 @@ internal sealed class DryIocContainerView : IContainer
                 + "请改用 [Lazy]、ObjectFactory<T> 或重构依赖方向。", exception);
         }
 
-        // DryIoc 本来就会拒绝从根容器解析 Scoped（不像 Autofac 那样静默退化），
-        // 这里只把错误码翻译成可操作的消息，使两个后端的提示一致。
+        // 本后端的注册一律用 Reuse.Transient（实例缓存由 DryIocInstanceStore 负责），
+        // 开放泛型用 ScopedOrSingleton，正常情况下不会出现「没有当前作用域」。
+        // 若仍出现，说明注册路径与预期不符，这里翻译成可读的引擎异常而不是漏出容器类型。
         if (exception.Error == Error.NoCurrentScope)
         {
             return new InjectionException(
-                $"{key.ServiceType.Name} 是 Scoped 服务，必须从 IServiceScope 解析，不能从根容器解析。"
-                + "请用 container.CreateScope() 取得作用域后再解析"
-                + "（Web 场景下每个请求就是一个作用域，使用 AddScoped 注册即可）。"
-                + "把 Scoped 服务注入到单例同样会触发本错误——那会把它的生命周期错误地延长到整个应用。",
+                $"{key.ServiceType.Name} 需要作用域才能解析，但当前上下文没有作用域。"
+                + "这是框架内部的注册错误，请反馈该类型与解析路径。",
                 exception);
         }
 

@@ -192,4 +192,16 @@ public sealed class SharpBootEngineTests
         Assert.Equal("Autofac", app.Report!.BackendName);
         Assert.NotEmpty(app.Report.Registered);
     }
+
+    [Fact]
+    public void 条件跳过只在报告的已跳过一节出现()
+    {
+        var app = CreateBuilder()
+            .CollectReport()
+            .Build();
+
+        var report = app.Report!;
+        Assert.Contains(report.Skipped, entry => entry.Type == typeof(ConditionallySkippedComponent));
+        Assert.DoesNotContain(report.Registered, entry => entry.Type == typeof(ConditionallySkippedComponent));
+    }
 }

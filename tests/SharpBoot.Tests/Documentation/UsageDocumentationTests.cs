@@ -42,6 +42,19 @@ public sealed class UsageDocumentationTests
         ["docstorage:retry-count"] = "5",
 
         ["doc:feature:cache"] = "true",
+
+        // [Value] 集合的三种写法：逗号分隔、JSON 数组展平后的下标键、对象数组
+        ["doc:arr:ports"] = "1,2,3",
+        ["doc:arr:hosts:0"] = "a.example.com",
+        ["doc:arr:hosts:1"] = "b.example.com",
+        ["doc:arr:endpoints:0:host"] = "a.example.com",
+        ["doc:arr:endpoints:0:port"] = "7001",
+        ["doc:arr:endpoints:1:host"] = "b.example.com",
+        ["doc:arr:endpoints:1:port"] = "7002",
+        ["doc:arr:matrix:0:0"] = "1",
+        ["doc:arr:matrix:0:1"] = "2",
+        ["doc:arr:matrix:1:0"] = "3",
+        ["doc:arr:matrix:1:1"] = "4",
     });
 
     private static SharpBootApplication Build(string backend)
@@ -226,5 +239,23 @@ public sealed class UsageDocumentationTests
 
         // 运行时 API。
         Assert.Equal(2, app.Container.ResolveAllNamed<IDocGateway>().Count);
+    }
+
+    [Theory]
+    [MemberData(nameof(Backends))]
+    public void 逗号与JSON数组两种写法都可用(string backend)
+    {
+        using var app = Build(backend);
+        var consumer = app.Resolve<DocArrayConsumer>();
+
+        Assert.Equal([1, 2, 3], consumer.Ports);                        // 逗号分隔
+        Assert.Equal(["a.example.com", "b.example.com"], consumer.Hosts); // JSON 数组
+
+        Assert.Equal(2, consumer.Endpoints.Count);                     // 对象数组
+        Assert.Equal("a.example.com", consumer.Endpoints[0].Host);
+        Assert.Equal(7001, consumer.Endpoints[0].Port);
+
+        Assert.Equal(2, consumer.Matrix.Length);                       // 嵌套数组
+        Assert.Equal([1, 2], consumer.Matrix[0]);
     }
 }

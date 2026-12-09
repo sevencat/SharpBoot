@@ -416,6 +416,7 @@ public sealed class PlaceholderPropertyResolver : IConfigurationValueResolver
                     return null;
                 }
 
+                ThrowIfFallbackIsLikelyPath(key, fallback, view, memberDescription, text);
                 builder.Append(fallback);
             }
             else
@@ -436,6 +437,62 @@ public sealed class PlaceholderPropertyResolver : IConfigurationValueResolver
         return separator < 0
             ? (inner, null)
             : (inner[..separator], inner[(separator + 1)..]);
+    }
+
+    /// <summary>
+    /// 检测「把路径写成冒号」的笔误：<c>${a:b}</c> 里的一半被当成了默认值。
+    /// </summary>
+    /// <param name="key">解析出的键。</param>
+    /// <param name="fallback">解析出的默认值。</param>
+    /// <param name="view">配置视图。</param>
+    /// <param name="memberDescription">用于错误定位的成员描述。</param>
+    /// <param name="text">原始配置文本。</param>
+    /// <exception cref="InjectionException">默认值其实是路径的后半段。</exception>
+    /// <remarks>
+    /// <para>
+    /// 占位符里的 <c>:</c> 是<b>默认值分隔符</b>（与 Spring 一致），不是路径分隔符。
+    /// 因此 <c>${app:name}</c> 会被解析成「键 <c>app</c>，默认值 <c>name</c>」，
+    /// 而 <c>app</c> 通常只是分组节点、取不到值，于是静默注入字面量 <c>"name"</c>。
+    /// </para>
+    /// <para>
+    /// 判定条件刻意收得很窄，只有三条同时成立才报错：
+    /// </para>
+    /// <list type="number">
+    /// <item>键取不到值；</item>
+    /// <item>声明了默认值，且默认值里不含 <c>:</c>（含冒号时无法区分路径与复杂默认值）；</item>
+    /// <item><c>键:默认值</c> 拼起来<b>恰好是一个真实存在的配置键</b>。</item>
+    /// </list>
+    /// <para>
+    /// 第 3 条是关键：它提供了「用户本意就是那个路径」的直接证据，
+    /// 因此不会误伤 <c>${app.name:unknown}</c> 这类合法的默认值写法。
+    /// </para>
+    /// </remarks>
+    private static void ThrowIfFallbackIsLikelyPath(
+        string key,
+        string fallback,
+        IConfigurationView view,
+        string memberDescription,
+        string text)
+    {
+        if (fallback.Length == 0 || fallback.Contains(':', StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var asPath = key + ":" + fallback;
+        if (view.GetValue(asPath) is null)
+        {
+            return;
+        }
+
+        var dotPath = key + "." + fallback;
+
+        throw new InjectionException(
+            $"{memberDescription} 的配置 '{text}' 有歧义：键 '{key}' 取不到值，本应使用默认值 '{fallback}'；"
+            + $"但 '{asPath}' 恰好是一个真实存在的配置键。"
+            + $"占位符里的 ':' 是默认值分隔符（与 Spring 一致），不是路径分隔符——"
+            + $"若本意是读取该键，请把路径写成 '{dotPath}'（如 '${{{dotPath}}}'）；"
+            + $"若确实想用默认值，请换一个不与真实键冲突的默认值。");
     }
 
     private string? Lookup(

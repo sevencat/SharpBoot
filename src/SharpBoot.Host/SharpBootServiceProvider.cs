@@ -87,14 +87,19 @@ public sealed class SharpBootServiceProvider :
             return BuildSequence(elementType);
         }
 
-        if (_index.TryGetLastName(serviceType, out var lastName))
+        // 同类型多注册时，单个解析返回**最后一个**注册（对齐 MS.DI）。
+        // 实现为「取集合末项」而不是注册一个专用名称键：后者会让容器多出一次注册，
+        // 使 IEnumerable<T> 出现重复项（DryIoc 的集合包装器会收带 key 的注册）。
+        if (_index.TryGetLastName(serviceType, out _))
         {
-            return _container.ResolveOptional(ServiceKey.Of(serviceType, lastName));
+            var all = _container.ResolveAll(serviceType);
+            return all.Count == 0 ? null : all[^1];
         }
 
-        return _index.IsService(serviceType)
-            ? _container.ResolveOptional(ServiceKey.Of(serviceType))
-            : null;
+        // 索引里有就直接按类型解析；索引里没有也仍要问容器一次——
+        // SharpBoot 扫描得到的 [Component] 不在 IServiceCollection 里，只存在于容器。
+        // 少了这次兜底，宿主项目中「注解组件」与「AddScoped 注册」就无法共存。
+        return _container.ResolveOptional(ServiceKey.Of(serviceType));
     }
 
     /// <inheritdoc />
@@ -145,7 +150,17 @@ public sealed class SharpBootServiceProvider :
             return true;
         }
 
-        return _index.IsService(serviceType);
+        // 先用索引回答（不实例化任何对象），索引答不上再问容器——
+        // 后者能覆盖 SharpBoot 扫描得到的 [Component]。
+        if (_index.IsService(serviceType) || _container.IsRegistered(ServiceKey.Of(serviceType)))
+        {
+            return true;
+        }
+
+        // 开放泛型注册（例如 IConnectionListenerFactory<T> 的闭合类型）：
+        // 索引里只有定义，容器按定义注册，直接查闭合类型会漏。
+        return serviceType.IsConstructedGenericType
+            && _index.IsService(serviceType.GetGenericTypeDefinition());
     }
 
     /// <inheritdoc />
@@ -237,11 +252,13 @@ public sealed class SharpBootServiceProvider :
     }
 
     /// <summary>按 MS.DI 语义构造集合：没有注册时返回空集合。</summary>
+    /// <remarks>
+    /// 直接问容器，不走索引：索引只覆盖 <see cref="IServiceCollection"/>，
+    /// 而集合里也可能含 SharpBoot 扫描得到的 <c>[Component]</c>。
+    /// </remarks>
     private Array BuildSequence(Type elementType)
     {
-        var all = _index.IsService(elementType)
-            ? _container.ResolveAll(elementType)
-            : [];
+        var all = _container.ResolveAll(elementType);
 
         var array = Array.CreateInstance(elementType, all.Count);
         for (var i = 0; i < all.Count; i++)

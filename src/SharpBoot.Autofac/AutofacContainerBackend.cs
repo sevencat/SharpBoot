@@ -93,14 +93,6 @@ public sealed class AutofacContainerBackend : IContainerBackend
     {
         ObjectDisposedException.ThrowIf(_built, this);
 
-        // Scoped 服务的类型集合：供「从根容器解析 Scoped 必须失败」的拦截使用。
-        // 容器自身（IContainer/IServiceScope）不走注册，因此不会出现在这里。
-        var scopedTypes = _registrations
-            .Where(static registration => registration.Lifetime == BeanLifetime.Scoped)
-            .SelectMany(static registration => registration.Services)
-            .Select(static service => service.ServiceType)
-            .ToHashSet();
-
         var builder = new ContainerBuilder();
         foreach (var registration in _registrations)
         {
@@ -110,35 +102,53 @@ public sealed class AutofacContainerBackend : IContainerBackend
                 continue;
             }
 
-            RegisterConcrete(builder, registration, scopedTypes);
+            RegisterConcrete(builder, registration);
         }
 
         _built = true;
-        return new AutofacContainerView(builder.Build(), ownsScope: true, scopedTypes, _registeredKeys);
+        return new AutofacContainerView(builder.Build(), ownsScope: true, _registeredKeys);
     }
 
     private void RegisterConcrete(
         ContainerBuilder builder,
-        BeanRegistration registration,
-        IReadOnlySet<Type> scopedTypes)
+        BeanRegistration registration)
     {
         var captured = registration;
-        var registrationBuilder = builder.Register(context =>
-        {
-            // 必须重新解析 ILifetimeScope：lambda 的 IComponentContext 只在本次解析内有效，
-            // 被 Lazy<T> / ObjectFactory<T> 捕获后会失效。
-            var scope = context.Resolve<ILifetimeScope>();
-            var activation = new AutofacActivationContext(scope, captured, scopedTypes, _registeredKeys);
-            var instance = captured.Factory is not null
-                ? captured.Factory(activation)
-                : _activator.Activate(captured, activation);
+        var releaser = _activator as IBeanReleaser;
 
-            return instance ?? throw new InvalidOperationException(
-                $"注册 {captured} 的创建结果为 null，容器不允许注册 null 实例。");
-        });
+        // 用 RegistrationBuilder.ForDelegate 显式给出「实现类型」作为 LimitType，
+        // 而不是 builder.Register(lambda)：后者的泛型参数由 lambda 返回类型推导为 object。
+        var registrationBuilder = RegistrationBuilder.ForDelegate(
+            registration.ImplementationType,
+            (context, _) =>
+            {
+                // 必须重新解析 ILifetimeScope：lambda 的 IComponentContext 只在本次解析内有效，
+                // 被 Lazy<T> / ObjectFactory<T> 捕获后会失效。
+                var scope = context.Resolve<ILifetimeScope>();
+                var activation = new AutofacActivationContext(scope, captured, _registeredKeys);
+                var instance = captured.Factory is not null
+                    ? captured.Factory(activation)
+                    : _activator.Activate(captured, activation);
+
+                var created = instance ?? throw new InvalidOperationException(
+                    $"注册 {captured} 的创建结果为 null，容器不允许注册 null 实例。");
+
+                // Scoped 实例挂到所属作用域的 Disposer 上：根容器与子作用域走同一条路径，
+                // 释放时先跑 [PreDestroy] / DestroyMethod，再 Dispose。
+                if (captured.Lifetime == BeanLifetime.Scoped)
+                {
+                    scope.Disposer.AddInstanceForDisposal(
+                        new AutofacReleaseHandle(created, captured, releaser));
+                }
+
+                return created;
+            });
 
         ApplyServices(registrationBuilder, registration.Services);
         ApplyLifetime(registrationBuilder, registration);
+
+        var created = registrationBuilder.CreateRegistration();
+        builder.RegisterComponent(created);
 
         if (registration.IsLazy)
         {
@@ -179,13 +189,14 @@ public sealed class AutofacContainerBackend : IContainerBackend
                 registrationBuilder.SingleInstance();
                 break;
             case BeanLifetime.Prototype:
-                registrationBuilder.InstancePerDependency();
+                // 与 Spring / DryIoc 一致：容器不跟踪原型，不负责 dispose。
+                registrationBuilder.InstancePerDependency().ExternallyOwned();
                 break;
             case BeanLifetime.Scoped:
                 registrationBuilder.InstancePerLifetimeScope();
                 break;
             default:
-                registrationBuilder.InstancePerDependency();
+                registrationBuilder.InstancePerDependency().ExternallyOwned();
                 break;
         }
     }
@@ -217,13 +228,17 @@ public sealed class AutofacContainerBackend : IContainerBackend
                 builder.SingleInstance();
                 break;
             case BeanLifetime.Prototype:
-                builder.InstancePerDependency();
+                // 原型不由容器释放（对齐 Spring 与 DryIoc）：Autofac 的默认行为会把
+                // 瞬时实例挂到当前作用域上 dispose，这里显式关掉。
+                builder.InstancePerDependency().ExternallyOwned();
                 break;
             case BeanLifetime.Scoped:
-                builder.InstancePerLifetimeScope();
+                // 释放由 AutofacReleaseHandle 通过作用域 Disposer 负责，
+                // 声明外部所有可避免 Autofac 再 dispose 一次。
+                builder.InstancePerLifetimeScope().ExternallyOwned();
                 break;
             default:
-                builder.InstancePerDependency();
+                builder.InstancePerDependency().ExternallyOwned();
                 break;
         }
     }

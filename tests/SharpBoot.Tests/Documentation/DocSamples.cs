@@ -448,3 +448,49 @@ public sealed class DocMutableMapConsumer
     /// <summary>注入结果。</summary>
     public IDictionary<string, IDocGateway> Named { get; }
 }
+
+// ── [Value] 的集合写法 ──────────────────────────────────────────
+
+/// <summary>文档示例：数组绑定的端点。</summary>
+public sealed class DocArrayEndpoint
+{
+    /// <summary>主机。</summary>
+    public string? Host { get; set; }
+
+    /// <summary>端口。</summary>
+    public int Port { get; set; }
+}
+
+/// <summary>文档示例：逗号分隔 / JSON 数组 / 对象数组三种写法。</summary>
+[Component]
+public sealed class DocArrayConsumer
+{
+    /// <summary>创建实例。</summary>
+    /// <param name="ports">逗号分隔。</param>
+    /// <param name="hosts">JSON 数组。</param>
+    /// <param name="endpoints">对象数组。</param>
+    /// <param name="matrix">嵌套数组。</param>
+    public DocArrayConsumer(
+        [Value("${doc.arr.ports}")] List<int> ports,
+        [Value("${doc.arr.hosts}")] IReadOnlyList<string> hosts,
+        [Value("${doc.arr.endpoints}")] List<DocArrayEndpoint> endpoints,
+        [Value("${doc.arr.matrix}")] int[][] matrix)
+    {
+        Ports = ports;
+        Hosts = hosts;
+        Endpoints = endpoints;
+        Matrix = matrix;
+    }
+
+    /// <summary>逗号分隔结果。</summary>
+    public List<int> Ports { get; }
+
+    /// <summary>数组结果。</summary>
+    public IReadOnlyList<string> Hosts { get; }
+
+    /// <summary>对象数组结果。</summary>
+    public List<DocArrayEndpoint> Endpoints { get; }
+
+    /// <summary>嵌套数组结果。</summary>
+    public int[][] Matrix { get; }
+}

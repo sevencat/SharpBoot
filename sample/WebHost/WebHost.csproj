@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>SharpBoot.Samples.WebHost</AssemblyName>
+    <RootNamespace>SharpBoot.Samples.WebHost</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 宿主合成包：一个 dll 内含 Autofac 后端（内部化）与 IServiceProviderFactory 桥接。 -->
+    <ProjectReference Include="..\..\src\SharpBoot.Autofac.Host\SharpBoot.Autofac.Host.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="appsettings.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+</Project>

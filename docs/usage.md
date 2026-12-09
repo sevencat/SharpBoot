@@ -181,24 +181,22 @@ public sealed class AuditProcessor : IBeanPostProcessor
 }
 ```
 
-### 2.6 关闭：逆序销毁
+### 2.6 关闭：分生命周期销毁
 
 ```
 app.Dispose()
-  → 单例按「创建顺序的逆序」逐个执行
-      [PreDestroy] → DestroyMethod
-  → 容器 Dispose（释放 IDisposable 实例）
+  → 单例按「创建顺序的逆序」逐个执行 [PreDestroy] → DestroyMethod → 容器释放 IDisposable
+
+scope.Dispose()
+  → 该作用域内的 Scoped 实例执行 [PreDestroy] → DestroyMethod → 容器释放 IDisposable
 ```
 
-实测：创建顺序 `C → A → B`，销毁顺序 `B → A → C`。
+实测：创建顺序 `C → A → B`，单例销毁顺序 `B → A → C`。
 
 - 单个回调失败只记 `SB1017` 诊断，**不中断**其它资源释放。
 - 重复 `Dispose()` 只执行一次销毁。
-
-> **已知限制**：`[PreDestroy]` / `DestroyMethod` **目前只对单例执行**，
-> Scoped 与原型不会调用（它们的 `IDisposable.Dispose` 仍由容器释放）。
-> Spring 中 `@PreDestroy` 对 Scoped 在作用域关闭时执行，这是一处待修差异，
-> 见 [decisions.md](decisions.md) 与任务 `sharpboot-272972.33`。
+- **原型不执行销毁回调**，容器也不释放它的 `IDisposable`——与 Spring 一致，
+  需要清理的短命对象请自行 `using`。
 
 ### 2.7 一次完整的时间线（含配置与 AOP）
 
@@ -504,21 +502,65 @@ public sealed class Config
 支持的类型：基元、`decimal`、`char`、枚举、`Guid`、`TimeSpan`、`DateTime`、
 `DateTimeOffset`、可空类型、数组、`List<T>` / `IList<T>` / `IReadOnlyList<T>`（逗号分隔）、字典。
 
-### 6.2 集合：逗号分隔 vs 按下标节点
+> ⚠ **占位符里的 `:` 是「默认值分隔符」，不是路径分隔符。**
+>
+> `${a:b}` 的含义是「键 `a`，取不到时用 `b`」——与 Spring 一致。
+> 因此**路径必须用点号**，`[Value("${app.name}")]` 才正确；写成 `[Value("${app:name}")]`
+> 会被解析成「键 `app`，默认值 `name`」。
+>
+> 这种写法会被**明确拦下**：当 `app` 取不到值、而 `app:name` 恰好是真实存在的键时，
+> 抛 `InjectionException` 并给出正确写法提示，不会静默注入字面量 `"name"`。
+>
+> 判定条件刻意收得很窄，合法的默认值不受影响：
+> `${app.unknown}`（`app:unknown` 不是真实键）照常使用默认值。
+>
+> 需要 .NET 风格的 `app:name` 作为键时，改成 `app.name`（视图层两种分隔符等价）。
+
+### 6.2 集合：逗号分隔、JSON 数组、按下标对象
+
+三种写法**完全等价**，随便挑：
 
 ```csharp
-[Value("${net.ports}")] public List<int>? Ports { get; set; }   // 配置 net:ports = 1,2,3
+[Value("${net.ports}")] public List<int>? Ports { get; set; }
 ```
 
 ```jsonc
 {
   "net": {
-    "ports": "1,2,3",            // 写法一：逗号分隔
-    "hosts": ["a.example.com", "b.example.com"],   // 写法二：数组（按键序号）
-    "tags": { "0": "alpha", "1": "beta" }          // 写法三：显式下标
+    "ports": "1,2,3",                              // 写法一：逗号分隔的标量
+    "hosts": ["a.example.com", "b.example.com"],   // 写法二：JSON 数组
+    "tags": { "0": "alpha", "1": "beta" }          // 写法三：按下标组织的对象
   }
 }
 ```
+
+**JSON 数组可以**——这是推荐写法。原因：Microsoft 的配置提供者会把数组展平成
+`net:hosts:0`、`net:hosts:1` 这样的子节点，因此在视图层与「按下标对象」毫无区别，
+绑定器只需认「下标子节点」这一种形态。
+
+已验证的数组场景：
+
+| 声明 | JSON 写法 | 结果 |
+|---|---|---|
+| `List<string>` / `IReadOnlyList<string>` | `["alpha", "beta"]` | 2 项 |
+| `List<int>` | `[8080, 8081]` | 2 项 |
+| `List<Endpoint>` | `[{ "host": "a", "port": 1 }, ...]` | 2 个对象 |
+| `int[][]` | `[[1, 2], [3, 4]]` | 二维数组 |
+
+```jsonc
+{
+  "net": {
+    "endpoints": [
+      { "host": "a.example.com", "port": 7001 },
+      { "host": "b.example.com", "port": 7002 }
+    ],
+    "matrix": [[1, 2], [3, 4]]
+  }
+}
+```
+
+> 用 `InMemoryConfigurationView` 时没有「数组」概念，直接写下标键：
+> `["net:hosts:0"] = "a.example.com"`、`["net:hosts:1"] = "b.example.com"`（等价于 JSON 数组）。
 
 ### 6.3 复杂对象（整节绑定）
 
@@ -546,10 +588,13 @@ public sealed class EndpointOptions
 {
   "net": {
     "primary": { "host": "api.example.com", "port": 8443, "secure": true },
-    "endpoints": {
-      "0": { "host": "a.example.com", "port": 8080 },
-      "1": { "host": "b.example.com", "port": 9090 }
-    },
+
+    // 实体集合：JSON 数组（推荐）或按下标对象都可以
+    "endpoints": [
+      { "host": "a.example.com", "port": 8080 },
+      { "host": "b.example.com", "port": 9090 }
+    ],
+
     "named": {
       "east": { "host": "east.example.com", "port": 7001 },
       "west": { "host": "west.example.com", "port": 7002 }
@@ -828,8 +873,14 @@ public sealed class Worker
 - 一个类只允许一个 `[PostConstruct]` 与一个 `[PreDestroy]`。
 - 销毁回调**逆序**执行（后创建的先销毁），单个失败只记诊断、不中断其它释放。
 - `[Lazy]` 与 `[PostConstruct]` 组合时，回调在**首次解析时**执行，不是启动时。
-- **销毁回调目前只对单例执行**：Scoped / 原型的 `[PreDestroy]` 与 `DestroyMethod` 不会被调用
-  （它们的 `IDisposable.Dispose` 仍由容器释放）。这是待修差异，见 §21。
+
+**销毁回调在哪个生命周期生效**（已实测，双后端一致）：
+
+| 生命周期 | 时机 | 是否执行 `[PreDestroy]` / `DestroyMethod` | 是否释放 `IDisposable` |
+|---|---|---|---|
+| `Singleton` | `app.Dispose()` | ✅ 逆序 | ✅ 在注解回调之后 |
+| `Scoped` | `scope.Dispose()` | ✅ | ✅ 在注解回调之后 |
+| `Prototype` | — | ❌ | ❌ 由调用方自行负责（与 Spring 一致） |
 
 ---
 
@@ -871,22 +922,31 @@ public sealed class ScopedResolver(IServiceScope scope)
   需要新作用域时用 `container.CreateScope()`。
 - 应用层 `app.Container.Resolve<IContainer>()` 同样可用。
 
-### 10.3 Scoped 必须从作用域解析
+### 10.3 Scoped 与根容器
 
-从根容器解析 Scoped **一律抛 `InjectionException`**（两个后端一致）：
-
-```csharp
-app.Container.Resolve<DbSession>();     // ✗ Scoped 必须从 IServiceScope 解析
-```
-
-同理，**单例不能依赖 Scoped**——构建或解析时直接报错，防止生命周期被错误延长：
+**根容器本身就是一个作用域**（与 Autofac 原生行为、以及 DryIoc 官方 MS.DI 适配器的
+`ScopedOrSingleton` 一致）。因此从根容器解析 Scoped 得到的是「应用生命周期内唯一」的实例：
 
 ```csharp
-[Component]                                // 单例
-public sealed class Bad(ScopedThing scoped)   // ✗ 抛异常
+var a = app.Container.Resolve<DbSession>();
+var b = app.Container.Resolve<DbSession>();
+Assert.Same(a, b);                        // ✓ 根作用域内唯一
+
+using var scope = app.Container.CreateScope();
+var c = scope.Services.Resolve<DbSession>();
+Assert.NotSame(a, c);                     // ✓ 子作用域各有一份
 ```
 
-需要「单例用到 Scoped」时改为依赖 `IContainer` 按需开作用域：
+**推论：单例可以依赖 Scoped**，拿到的是根作用域里的那一份（生命周期被延长到应用结束）：
+
+```csharp
+[Component]                                   // 单例
+public sealed class Service(ScopedThing scoped)  // 可用，但 scoped 实际是应用级单例
+```
+
+这是刻意的取舍：它让「宿主注册的框架服务（大量依赖 `IOptions`/`ILogger` 等 Scoped 或单例服务）」
+能够正常工作，代价是失去了「单例误捕获 Scoped」的编译期/启动期保护。
+确实需要「每次请求一份」时，仍应通过 `IContainer` 显式开作用域：
 
 ```csharp
 [Component]
@@ -899,6 +959,17 @@ public sealed class Good(IContainer container)
     }
 }
 ```
+
+**作用域可以嵌套**：`scope.Services.CreateScope()` 得到的是子作用域，与外层各持一份 Scoped
+实例，释放内层不会连带释放外层。
+
+**Scoped 的释放时机**：作用域释放时，先执行 `[PreDestroy]` → `DestroyMethod`，再调用
+`IDisposable.Dispose()`；同一个作用域内按「后创建先释放」的顺序执行。根作用域的那一份随
+容器一起释放（在单例销毁之后）。
+
+这条路径两个后端共用同一套语义：Autofac 把 Scoped 实例挂到所属作用域的
+`ILifetimeScope.Disposer` 上，DryIoc 挂到所属 `IScope` 上，所以**根容器不需要任何特判**——
+它本来就是作用域，释放逻辑与子作用域完全一致。
 
 ---
 
@@ -1331,27 +1402,62 @@ public sealed class AuditProcessor : IBeanPostProcessor
 
 ## 19. 宿主集成（Generic Host / ASP.NET Core）
 
-用 Host 版合成包时，`SharpBootContainerBuilder` 既是容器工厂也是引擎配置入口：
+`SharpBootContainerBuilder` 既是 `IServiceProviderFactory`，也是引擎配置入口。
+两种宿主的接法相同，只是入口 API 不同。
+
+### 19.1 Generic Host（控制台 / Worker Service）
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using SharpBoot.Autofac;
 using SharpBoot.Host;
 
-var builder = WebApplication.CreateBuilder(args);
+var host = Host.CreateDefaultBuilder(args)
+    .UseServiceProviderFactory(
+        new SharpBootContainerBuilder()
+            .UseBackend(a => new AutofacContainerBackend(a))
+            .Configure(engine => engine.ScanAssemblies(typeof(Program).Assembly)))
+    .ConfigureServices(services =>
+    {
+        services.AddHostedService<MyWorker>();      // 由宿主驱动启停
+        services.AddScoped<MyDbContext>();
+    })
+    .Build();
 
-builder.Host.UseServiceProviderFactory(
-    new SharpBootContainerBuilder()
-        .UseBackend(a => new AutofacContainerBackend(a))
-        .Configure(engine => engine.ScanAssemblies(typeof(Program).Assembly)));
-
-builder.Services.AddScoped<MyDbContext>();
-builder.Services.AddSingleton<ICache, InMemoryCache>();
-
-var app = builder.Build();
+await host.RunAsync();      // 内部已处理 StartAsync / StopAsync / Dispose
 ```
 
-### 19.1 MS.DI 注册的映射
+`IHostedService` 的 `StartAsync` / `StopAsync` 由宿主驱动，且**可以从容器取依赖**
+（包括 `[Component]` 扫描来的组件）：
+
+```csharp
+public sealed class MyWorker : BackgroundService
+{
+    private readonly IHostedDependency _dependency;   // 来自 SharpBoot 扫描
+
+    public MyWorker(IHostedDependency dependency) => _dependency = dependency;
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        => await Task.Delay(Timeout.Infinite, stoppingToken);
+}
+```
+
+**框架服务可直接解析**：`IConfiguration`、`IHostEnvironment`、`ILoggerFactory`、
+`IHostApplicationLifetime`、`IServiceScopeFactory` 等都能从 `host.Services` 取到。
+
+**关闭顺序**（实测）：
+
+```
+host.StopAsync()
+  → ApplicationStopping → 各 IHostedService.StopAsync → ApplicationStopped
+host.Dispose()
+  → 单例逆序执行 [PreDestroy] → DestroyMethod → 容器释放 IDisposable
+```
+
+`StopAsync` 的取消令牌由宿主透传；单例销毁**只执行一次**（`StopAsync` 与 `Dispose` 都触发关闭流程时不会重复）。
+
+### 19.2 MS.DI 注册的映射
 
 | `ServiceDescriptor` | SharpBoot |
 |---|---|
@@ -1360,12 +1466,16 @@ var app = builder.Build();
 | `AddTransient` | `Prototype` |
 | `AddSingleton(instance)` | 工厂返回该实例 |
 | `AddSingleton(sp => ...)` | 工厂接收当前作用域的 `IServiceProvider` |
-| `AddSingleton<T>()`（实现类型） | 构造器注入 |
+| `AddSingleton<T>()`（实现类型） | 由 `ActivatorUtilities.CreateInstance` 构造 |
 
 **注意**：DI 注册的类型**没有扫描元数据**，因此属性/字段注入、`[PostConstruct]`、AOP
 对它们**不生效**，只有构造器注入可用。需要这些能力请用 `[Component]` 扫描。
 
-### 19.2 解析语义（对齐 MS.DI）
+> 实现类型之所以交给 `ActivatorUtilities` 而不是本框架的激活器：框架服务普遍有多个构造器重载
+> 与可选依赖（`LoggerFactory`、`OptionsFactory<>` 等），`ActivatorUtilities` 是它们的既定前提。
+> 自研构造会让宿主启动直接失败——这条是真实宿主测出来的，见 decisions §1.3。
+
+### 19.3 解析语义（对齐 MS.DI）
 
 - 未注册 → `null`；`GetRequiredService` 抛 `InvalidOperationException`。
 - `IEnumerable<T>` 零注册 → **空集合**。
@@ -1373,7 +1483,7 @@ var app = builder.Build();
 - 实现了 `IServiceProviderIsService`、`ISupportRequiredService`、`IKeyedServiceProvider`。
 - 带键注册（`AddKeyedSingleton`）要求键是 **字符串**，否则构建期报错。
 
-### 19.3 每请求一个组件
+### 19.4 每请求一个组件
 
 ```csharp
 services.AddScoped<MyDbContext>();
@@ -1385,9 +1495,10 @@ AddScoped<T>() → ServiceLifetime.Scoped → BeanLifetime.Scoped
                → HttpContext.RequestServices 即该作用域
 ```
 
-不要把它注入到单例里（会在启动期报错并说明原因）。
+不要把它注入到单例里：单例会拿到**根作用域**的那一份，生命周期被延长到整个应用。
+需要每请求一份时注入 `IContainer`（或 `IServiceScopeFactory`）按需开作用域（见 §10.3）。
 
-### 19.4 把存量 `IServiceCollection` 导入 SharpBoot
+### 19.5 把存量 `IServiceCollection` 导入 SharpBoot
 
 **Web / Generic Host** 不需要这一步：直接把 `SharpBootContainerBuilder` 交给
 `UseServiceProviderFactory`，宿主会把自己的服务集合交进来（见 §19.1）。
@@ -1427,6 +1538,48 @@ var clock = app.Resolve<ILegacyClock>();           // 旧服务照常可用
 > 该扩充方法在 `Sevencat.SharpBoot.Host`（源码）里，随 `SharpBoot.Autofac.Host` /
 > `SharpBoot.DryIoc.Host` 一起提供。纯控制台项目若不想引 Host 版包，
 > 也可以手写一个 `IocModule` 把需要的几条注册 `context.Add(...)` 进去（见 §17）。
+
+### 19.6 包边界与 MS.DI 语义差异
+
+**包边界**：
+
+| 场景 | 需要引用 |
+|---|---|
+| 控制台 / 类库 / 测试 | 门面 `Sevencat.SharpBoot` + 一个后端包（`Sevencat.SharpBoot.Autofac` 或 `.DryIoc`） |
+| Generic Host / ASP.NET Core | 门面 + 一个宿主合成包（`Sevencat.SharpBoot.Autofac.Host` 或 `.DryIoc.Host`），**不要再引对应后端包** |
+| 只做扫描与配置 | 只引门面（配置适配层已编入门面） |
+
+- 门面**不是零依赖**：配置适配层（`MicrosoftConfigurationView`、`AddMicrosoftSources`、`.env`）
+  编在 `SharpBoot.dll` 内，因此带 `Microsoft.Extensions.Configuration.*` 依赖。
+  这是为了「同一类型只出现在一个程序集」而刻意接受的代价（见 decisions §1）。
+- 四个后端/宿主包**互斥**：同一项目引用两个会得到两份同名类型（配置适配层除外），
+  表现为 `CS0433` 或类型标识不一致。
+- `SharpBoot.Host` 只是源码边界，不单独发布；它的内容已编入两个宿主合成包。
+  Web 项目引用合成包后，`UseServiceProviderFactory`、`AddHostedService`、`HttpContext.RequestServices`
+  等全部照常工作。
+
+**与 Microsoft.Extensions.DependencyInjection 的语义差异**：
+
+| 主题 | MS.DI | SharpBoot |
+|---|---|---|
+| `[Component]` 扫描类型 | 没有此概念 | 构造器 + 属性/字段/方法注入、`[PostConstruct]`、AOP 都生效 |
+| `AddScoped<T>()` 等 DI 注册 | 完整 | 只有构造器注入；属性注入、`[PostConstruct]`、AOP 不生效 |
+| 集合注入 | `IEnumerable<T>` / `IList<T>` 等都可用 | 只支持 `IEnumerable<T>`（字典映射另算，见 §5.5） |
+| 循环依赖 | 不支持 | 不支持；构造器环与属性环都抛 `CircularDependencyException`（含链路） |
+| 从根解析 Scoped | 开发环境 `ValidateScopes` 下抛 `InvalidOperationException` | 根容器就是作用域，返回应用级唯一实例 |
+| 同类型多注册 | `GetService<T>()` 取最后一个 | 相同（`IEnumerable<T>` 按注册顺序全收） |
+| 未注册 | `GetService` 返回 `null`，`GetRequiredService` 抛异常 | 相同 |
+| Keyed Service | 任意 `object` 键 | 只支持 `string` 键，否则构建期报错 |
+
+**关闭顺序**（宿主）：`StopAsync` 只停 `IHostedService`；容器与单例销毁发生在 `Dispose`：
+
+```
+host.StopAsync()   → ApplicationStopping → 各 IHostedService.StopAsync → ApplicationStopped
+host.Dispose()     → 单例逆序 [PreDestroy] → DestroyMethod → 容器释放 IDisposable
+```
+
+完整可运行示例：`sample/ConsoleHost`（Builder + 配置 + 报告）与
+`sample/WebHost`（`UseServiceProviderFactory` + 每请求作用域）。
 
 ---
 
@@ -1479,7 +1632,7 @@ Console.WriteLine(app.RegisteredBeanNames.Count);
 | 集合注入 | 注入点只支持 `IEnumerable<T>`；`List<T>` / `IList<T>` / `T[]` 不可用（`[Value]` 的集合绑定是另一码事）。字典映射 `IReadOnlyDictionary<string,T>` **支持** |
 | 类代理 | 不支持。切面只能作用于有接口的服务，且需通过接口解析 |
 | 开放泛型 | Autofac 完整支持；DryIoc 只做构造器注入，属性注入与 AOP 不生效（`SB1070`） |
-| Scoped | 不能从根容器解析；单例不能依赖 Scoped |
+| Scoped | 根容器本身是一个作用域：从根容器解析得到「应用级唯一」实例；单例可以依赖 Scoped（会被延长到应用结束） |
 | 容器自身 | `IContainer` / `IServiceScope` 可注入，但 `IEnumerable<IContainer>` 无意义（不扩展集合语义） |
 | NativeAOT / 裁剪 | 不支持（扫描与反射装配跟裁剪本质对立） |
 | `[Configuration]` 子类增强 | 不支持。配置类内直接调用自身 `[Bean]` 方法会得到新实例 |
@@ -1487,5 +1640,5 @@ Console.WriteLine(app.RegisteredBeanNames.Count);
 | 环境变量键 | 只做标准转换（`app.name` → `APP_NAME`），不做连字符宽松匹配（无法枚举环境变量） |
 | 后端包 | 四个后端/宿主包互斥，同一项目只能引用一个 |
 | DI 注册的类型 | 只有构造器注入；没有属性注入、`[PostConstruct]`、AOP |
-| Scoped / 原型的销毁回调 | `[PreDestroy]` / `DestroyMethod` 目前**只对单例执行**（`IDisposable.Dispose` 仍会） |
-| 破坏性操作 | 单例不能依赖 Scoped；根容器解析 Scoped 直接抛异常 |
+| 原型 | 不执行 `[PreDestroy]` / `DestroyMethod`；容器也不跟踪其 `IDisposable`（两个后端一致，与 Spring 相同） |
+| 破坏性操作 | 单例依赖 Scoped 会被延长到应用结束（不再报错） |

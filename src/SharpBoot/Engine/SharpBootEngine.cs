@@ -554,19 +554,48 @@ public static class SharpBootEngine
         RegistrationReport report,
         string backendName,
         IReadOnlyList<RegistrationEntry> extraSkipped)
-        => new()
+    {
+        // 条件装配在「注册阶段」才求值，扫描报告此时还不知道最终决定。
+        // 合并时把最终被跳过的类型从「已注册」里剔除，否则同一类型会同时出现在两节，
+        // 让报告自相矛盾（报告是给人排查用的，准确性优先）。
+        var skippedTypes = extraSkipped.Select(static entry => entry.Type).ToHashSet();
+        var registered = new List<RegistrationEntry>(report.Registered.Count);
+        foreach (var entry in report.Registered)
+        {
+            if (!skippedTypes.Contains(entry.Type))
+            {
+                registered.Add(WithOrder(entry, registered.Count));
+            }
+        }
+
+        return new RegistrationReport
         {
             BackendName = backendName,
             Assemblies = report.Assemblies,
             NamespacePrefixes = report.NamespacePrefixes,
             ActiveProfiles = report.ActiveProfiles,
-            Registered = report.Registered,
+            Registered = registered,
             Skipped = [.. report.Skipped, .. extraSkipped],
             AutoConfigurations = report.AutoConfigurations,
             ExcludedAutoConfigurations = report.ExcludedAutoConfigurations,
             ScanDuration = report.ScanDuration,
             Diagnostics = report.Diagnostics,
         };
+    }
+
+    /// <summary>复制一条注册记录并改写顺序号（剔除条目后保持编号连续）。</summary>
+    private static RegistrationEntry WithOrder(RegistrationEntry entry, int order) => new()
+    {
+        Type = entry.Type,
+        DisplayName = entry.DisplayName,
+        Decision = entry.Decision,
+        Source = entry.Source,
+        Services = entry.Services,
+        Lifetime = entry.Lifetime,
+        InjectionPointCount = entry.InjectionPointCount,
+        Reason = entry.Reason,
+        Order = order,
+    };
 
     /// <summary>
     /// 把诊断同时写入引擎收集列表与外部处理器。

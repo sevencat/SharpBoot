@@ -42,36 +42,35 @@ internal sealed class DryIocActivationContext : IActivationContext
     public ServiceKey RequestedService { get; }
 
     /// <inheritdoc />
-    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
     public object Resolve(ServiceKey key)
     {
-        if (key.Name is null)
-        {
-            DryIocScopedGuard.ThrowIfRootScoped(_context, key.ServiceType, _index);
-        }
-
         try
         {
             return _context.Resolve(key.ServiceType, key.Name, IfUnresolved.Throw);
         }
         catch (ContainerException ex)
         {
-            // 注入路径不经过容器视图，因此这里也要翻译：
-            // 「单例里注入 Scoped」正是最需要给出可操作提示的捕获场景。
+            // 注入路径不经过容器视图，因此这里也要翻译异常。
             throw DryIocContainerView.TranslateContainerException(key, ex);
         }
     }
 
     /// <inheritdoc />
-    /// <exception cref="InjectionException">从根容器解析 Scoped 服务。</exception>
+    /// <remarks>
+    /// 语义与容器视图一致：任何解析失败都视为「取不到」并返回 <see langword="null"/>。
+    /// 宿主会注册不少「多构造器 + 可选依赖」的框架服务
+    /// （例如 DryIoc 抛 <c>UnableToSelectSinglePublicConstructorFromMultiple</c>），
+    /// 它们缺依赖时应当被当作可选，而不是让整个宿主启动失败。
+    /// </remarks>
     public object? ResolveOptional(ServiceKey key)
     {
-        // ReturnDefault 会静默返回 null而不是抛 NoCurrentScope，必须前置拦截。
-        if (key.Name is null)
+        try
         {
-            DryIocScopedGuard.ThrowIfRootScoped(_context, key.ServiceType, _index);
+            return _context.Resolve(key.ServiceType, key.Name, IfUnresolved.ReturnDefault);
         }
-
-        return _context.Resolve(key.ServiceType, key.Name, IfUnresolved.ReturnDefault);
+        catch (ContainerException)
+        {
+            return null;
+        }
     }
 }

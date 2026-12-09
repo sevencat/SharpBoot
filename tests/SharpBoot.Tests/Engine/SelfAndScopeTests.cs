@@ -7,7 +7,7 @@ using SharpBoot.Tests.Engine.SelfScope;
 namespace SharpBoot.Tests.Engine;
 
 /// <summary>
-/// 容器自解析（<c>IContainer</c>/<c>IServiceScope</c> 可注入）、Scoped 根容器拦截、
+/// 容器自解析（<c>IContainer</c>/<c>IServiceScope</c> 可注入）、根容器即作用域、
 /// 以及 <c>[Lazy]</c> 与 <c>[PostConstruct]</c> 的组合语义。
 /// </summary>
 /// <remarks>
@@ -76,27 +76,34 @@ public sealed class SelfAndScopeTests
 
     [Theory]
     [MemberData(nameof(Backends))]
-    public void 从根容器解析Scoped明确失败(string backend)
+    public void 根容器本身就是一个作用域(string backend)
     {
         using var app = Build(backend);
 
-        var error = Assert.Throws<InjectionException>(() => app.Container.Resolve<ScopedThing>());
+        // 根容器即根作用域：Scoped 在这里解析得到「应用生命周期内唯一」的实例。
+        // 这与 Autofac 原生行为、以及 DryIoc 官方 MS.DI 适配器的 ScopedOrSingleton 一致。
+        var first = app.Container.Resolve<ScopedThing>();
+        var second = app.Container.Resolve<ScopedThing>();
 
-        // 两个后端给出同一条可操作的消息，而不是一个静默退化、一个抛底层错误码。
-        Assert.Contains("IServiceScope", error.Message, StringComparison.Ordinal);
-        Assert.Contains("Scoped", error.Message, StringComparison.Ordinal);
+        Assert.Same(first, second);
+
+        // 子作用域仍然各有一份，与根容器的不是同一个。
+        using var scope = app.Container.CreateScope();
+        Assert.NotSame(first, scope.Services.Resolve<ScopedThing>());
     }
 
     [Theory]
     [MemberData(nameof(Backends))]
-    public void 单例注入Scoped被拦截(string backend)
+    public void 单例可依赖Scoped并拿到根作用域实例(string backend)
     {
         using var app = Build(backend);
 
-        // 单例在根容器创建，若允许注入 Scoped 就会把它的生命周期延长到整个应用。
-        var error = Assert.Throws<InjectionException>(() => app.Resolve<SingletonNeedsScoped>());
+        // 允许这样做（用户选择的宽松语义）：单例拿到的是根作用域里的那份 Scoped 实例。
+        // 代价是它的生命周期被延长到应用结束——这是刻意的取舍。
+        var singleton = app.Resolve<SingletonNeedsScoped>();
 
-        Assert.Contains("IServiceScope", error.Message, StringComparison.Ordinal);
+        Assert.NotNull(singleton.Scoped);
+        Assert.Same(app.Container.Resolve<ScopedThing>(), singleton.Scoped);
     }
 
     [Theory]
@@ -111,6 +118,23 @@ public sealed class SelfAndScopeTests
 
         Assert.Same(first, second);
         Assert.False(first.Disposed);
+    }
+
+    [Theory]
+    [MemberData(nameof(Backends))]
+    public void 作用域可以嵌套且各自独立(string backend)
+    {
+        using var app = Build(backend);
+        using var outer = app.Container.CreateScope();
+        using var inner = outer.Services.CreateScope();
+
+        var outerThing = outer.Services.Resolve<ScopedThing>();
+        var innerThing = inner.Services.Resolve<ScopedThing>();
+
+        // 嵌套作用域各自一份，且内层释放不应该连带释放外层。
+        Assert.NotSame(outerThing, innerThing);
+        Assert.False(outerThing.Disposed);
+        Assert.False(innerThing.Disposed);
     }
 
     [Theory]

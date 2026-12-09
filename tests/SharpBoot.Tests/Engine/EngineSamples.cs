@@ -126,3 +126,10 @@ public sealed class TestRegistrar : IImportBeanDefinitionRegistrar
 public sealed class RegistrarHost
 {
 }
+
+/// <summary>条件始终不成立的普通组件：扫描期可见，注册期被跳过。</summary>
+[Component]
+[ConditionalOnProperty("report.never", HavingValue = "true")]
+public sealed class ConditionallySkippedComponent
+{
+}

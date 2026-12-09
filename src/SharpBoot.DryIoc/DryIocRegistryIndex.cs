@@ -26,7 +26,6 @@ internal sealed class DryIocRegistryIndex
     private readonly Dictionary<Type, int> _counts;
     private readonly Dictionary<Type, List<object>> _collectionKeys;
     private readonly Dictionary<int, Dictionary<Type, object>> _markers;
-    private readonly HashSet<Type> _scopedTypes;
     private readonly Dictionary<Type, List<string>> _namesByType;
 
     internal DryIocRegistryIndex(IReadOnlyList<BeanRegistration> registrations)
@@ -36,7 +35,6 @@ internal sealed class DryIocRegistryIndex
         _counts = [];
         _collectionKeys = [];
         _markers = [];
-        _scopedTypes = [];
         _namesByType = [];
 
         for (var ordinal = 0; ordinal < registrations.Count; ordinal++)
@@ -44,15 +42,6 @@ internal sealed class DryIocRegistryIndex
             var registration = registrations[ordinal];
             var counted = new HashSet<Type>();
             Dictionary<Type, object>? markers = null;
-
-            // Scoped 服务类型：供「从根容器解析 Scoped 必须失败」的拦截使用。
-            if (registration.Lifetime == BeanLifetime.Scoped)
-            {
-                foreach (var service in registration.Services)
-                {
-                    _scopedTypes.Add(service.ServiceType);
-                }
-            }
 
             foreach (var service in registration.Services)
             {
@@ -114,11 +103,6 @@ internal sealed class DryIocRegistryIndex
 
     /// <summary>统计指定服务类型的无名注册条数。</summary>
     internal int Count(Type serviceType) => _counts.GetValueOrDefault(serviceType);
-
-    /// <summary>判断该服务类型是否登记为 Scoped。</summary>
-    /// <param name="serviceType">服务类型。</param>
-    /// <returns>是 Scoped 返回 <see langword="true"/>。</returns>
-    internal bool IsScoped(Type serviceType) => _scopedTypes.Contains(serviceType);
 
     /// <summary>取某服务类型的全部具名键（不含 <c>[Primary]</c> 专用键）。</summary>
     /// <param name="serviceType">服务类型。</param>
