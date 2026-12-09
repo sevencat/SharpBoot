@@ -102,6 +102,33 @@ internal sealed class AutofacContainerView : IContainer
 
     /// <inheritdoc />
     /// <remarks>
+    /// Autofac 没有「只按名字查找」的公开 API，因此遍历已登记的注册，
+    /// 取第一个提供了该名称键的服务类型再解析。名称键在注册期已按类型展开，
+    /// 所以这里能得到确定的匹配。
+    /// </remarks>
+    public object? ResolveOptionalByName(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        foreach (var registration in _scope.ComponentRegistry.Registrations)
+        {
+            foreach (var service in registration.Services)
+            {
+                if (service is KeyedService keyed
+                    && string.Equals(keyed.ServiceKey as string, name, StringComparison.Ordinal))
+                {
+                    return _scope.TryResolveKeyed(name, keyed.ServiceType, out var instance)
+                        ? instance
+                        : null;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
     /// 通过闭合 <c>IEnumerable&lt;T&gt;</c> 取全部注册，顺序由 Autofac 按注册顺序保证。
     /// </remarks>
     public IReadOnlyList<object> ResolveAll(Type serviceType)

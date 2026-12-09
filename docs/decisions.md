@@ -14,8 +14,8 @@
 |---|---|---|---|
 | `Sevencat.SharpBoot` | `SharpBoot.dll` | `SharpBoot` | 门面兼引擎，**零 NuGet 依赖** |
 | `Sevencat.SharpBoot.Autofac` | `SharpBoot.Autofac.dll` | `SharpBoot.Autofac` | Autofac 后端，ILRepack 内嵌 `Autofac.dll` |
+| `Sevencat.SharpBoot.DryIoc` | `SharpBoot.DryIoc.dll` | `SharpBoot.DryIoc` | DryIoc 后端，**源码引入**（无需 ILRepack） |
 | `Sevencat.SharpBoot.Configuration.Microsoft`（可选） | `SharpBoot.Configuration.Microsoft.dll` | `SharpBoot.Configuration.Microsoft` | `IConfiguration` → `IConfigurationView` 适配器 |
-| `Sevencat.SharpBoot.DryIoc`（将来） | `SharpBoot.DryIoc.dll` | `SharpBoot.DryIoc` | DryIoc 后端，同样内嵌 |
 
 配置适配包是**可选**的：只用内存配置或自定义配置源的项目不必引用它；用 `appsettings.json` 的项目加这一个包即可。这与「门面不绑定任何配置库」是同一件事的两面。
 
@@ -48,6 +48,50 @@
 「后端程序集不包含 SharpBoot 命名空间的类型」守住。
 
 内嵌工具通过仓库根的 `.config/dotnet-tools.json` 声明，构建前需要 `dotnet tool restore`。
+
+### 1.2 DryIoc 用源码引入，不用 ILRepack
+
+DryIoc 后端走的是**另一条路线**：上游本身提供 `DryIoc.Internal` 源码包
+（「源码 + public 类型已改为 internal」），因此直接把源码编入 `SharpBoot.DryIoc.dll` 即可，
+不需要 ILRepack，也不需要处理强名称：
+
+| 项 | Autofac 后端 | DryIoc 后端 |
+|---|---|---|
+| 引入方式 | NuGet 编译产物 + ILRepack 合并 | 源码直接编入（vendored） |
+| 类型 internal 化 | ILRepack `/internalize` | 上游包已完成 |
+| 构建依赖 | `dotnet-ilrepack` 工具 | 无 |
+| 强名称 | 需处理（Autofac 已签名） | 无（源码编译，未签名） |
+| 升级成本 | 重新合并 + 验证 | 复制源码 + 重跑补丁 + 验证 |
+
+源码位于 `src/SharpBoot.DryIoc/ThirdParty/DryIoc/`，每个文件头部保留原始 MIT 版权声明，
+同目录另有 `README.md` 记录来源与升级步骤。
+
+**本地只做三处非逻辑改动**：
+
+1. 补 `#nullable disable`（`Container.cs`、`Messages.cs` 原缺）。
+2. 补 `#pragma warning disable`（上游有未赋值字段等告警，而本项目 warnings-as-errors）。
+3. `Opt<T>` 从 `public` 改为 `internal`——**这是上游 `DryIoc.Internal` 包的漏改**，
+   若不处理它会出现在 `SharpBoot.DryIoc` 的公开 API 上，被 API 审批测试抓到。
+
+第 3 条是「内嵌即承诺不暴露」这条约束的直接后果：只要有一个类型漏了，
+整个「后端可替换、公开面干净」的设计就被破坏。
+
+**命名空间遮蔽的坑**：我们的根命名空间是 `SharpBoot.DryIoc`，会遮蔽根级的 `DryIoc`。
+因此凡是要用 DryIoc 类型的文件都必须显式写 `using DryIoc;`，
+并且 `IContainer` 要 alias 到 `SharpBoot.Abstractions.IContainer` 以消除歧义。
+
+**注册索引**：DryIoc 的 `IsRegistered` 挂在 `IRegistrator` 上（子作用域拿不到），
+而用 `ResolveMany` 统计数量会**真的创建实例**、把单例提前实例化。
+因此注册期单独建一份 `DryIocRegistryIndex`（服务键集合 + 名称索引 + 计数 + 集合键），
+运行期只读。Autofac 后端「只查自有登记」的做法与此一致。
+
+索引里的「集合键」专门解决集合语义差异：DryIoc 的 `IEnumerable<T>` 包装器会把带名称的注册
+也收进结果，而 Autofac 只收无名注册。所以 DryIoc 后端为每个无名服务键额外登记一个内部集合键，
+`ResolveAll` 按这些键逐项解析（同一个工厂对象复用单例缓存），并对未显式登记的 `T[]` 走同一路径。
+
+**开放泛型的限制**：DryIoc 后端对开放泛型直接交给 DryIoc 自己构造（构造器注入可用），
+属性注入与 AOP 不生效，并记 `SB1070` 诊断。原因是解析时才闭合，此时拿不到扫描期元数据。
+Autofac 后端目前没有这条限制。
 
 `SharpBoot.dll` 内部组织结构（单程序集，四个命名空间）：
 
@@ -329,6 +373,20 @@ sealed class MsLogger(ILogger logger) : ISharpBootLogger
 - `IBeanPostProcessor` 与 `IOrderedStartable` 本身也是 Bean，但后置处理器**不会处理自己**（避免递归）。
 - 启动钩子按 `Index` 升序、再按类型全名排序执行，且在预实例化之后。
 
+### 5.5 集合注入只支持 `IEnumerable<T>`
+
+- 唯一支持面是 `IEnumerable<T>`：按元素类型收集全部**无名**注册，顺序与注册顺序一致。
+- **无名**指没有名称键的注册。`[Service("alpha")]` 这类注册同时挂无名键与名称键，
+  进入集合的只有无名那一份，按名解析不受影响。
+- `List<T>`、`IList<T>`、`IReadOnlyList<T>` 不作为支持面：两个后端行为不一致
+  （Autofac 凭集合适配器偶然可用，DryIoc 会把命名注册算进去而出现重复项），
+  需要集合时请声明 `IEnumerable<T>`。
+- `T[]` 在解析层按 `IEnumerable<T>` 同样处理（仅当 `T[]` 本身未被显式登记为服务时）；
+  但它是实现细节，不建议依赖。
+- 后端差异由后端自己抹平：Autofac 的 `IEnumerable<T>` 天然只收无名注册；
+  DryIoc 后端为每个无名服务键额外登记内部集合键，`ResolveAll` 按这些键逐项解析，
+  并把未显式登记的 `T[]` 也导入同一路径（详见 §1.2「注册索引」）。
+
 ## 6. 配置与表达式
 
 ### 6.1 配置源
@@ -392,6 +450,87 @@ sealed class MsLogger(ILogger logger) : ISharpBootLogger
 
 安全：`ExpressionOptions` 控制允许的类型/命名空间、是否允许 `T()`、`new`、静态成员调用、最大长度与深度。默认**拒绝**任意静态调用（Spring 的 `T(java.lang.Runtime)` 类风险在 .NET 同样成立）。
 
+### 6.3.1 安全策略
+
+`ExpressionOptions` 的默认值（刻意保守）：
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| 允许类型 | Math / Convert / Guid / DateTime / DateTimeOffset / TimeSpan / Decimal / String / StringBuilder | **不放开整个 `System` 命名空间** |
+| 允许命名空间 | `System.Collections.Generic` | 纯数据结构 |
+| `AllowStaticCall` | `true` | 但**只能在白名单类型上**发生 |
+| `AllowConstruction` | `true` | 同样受类型白名单约束 |
+| `AllowTypeReference` | `true` | `T(...)` 只解析，不校验白名单 |
+| `AllowBeanReference` | `true` | `@bean` 查的是「已注册的 Bean」，不由类型白名单控制 |
+| `MaxLength` / `MaxDepth` | 4096 / 64 | 防止超长与深嵌套表达式 |
+
+关键决定：**默认不放开整个 `System` 命名空间**。
+早期版本写过 `AllowNamespace("System")`，那样 `System.IO.File`、`System.Diagnostics.Process`、
+`System.Reflection.Assembly` 全部可达，等于没有策略——逐个类型列举才是有意义的白名单。
+
+`@bean` 引用不走类型白名单：安全边界是「应用注册了哪些 Bean」，
+这是应用自己的决定，不是表达式的类型访问策略。
+
+### 6.3.2 模板求值顺序
+
+`${}` 与 `#{}` 的处理顺序不可交换：
+
+```
+原文 → 递归替换 ${} → 求值 #{} → 按目标类型转换
+```
+
+原因是 `.${cond}` 是「取集合最后一个匹配」的运算符。
+如果先把 `#{}` 交给表达式引擎，`${` 会被误认成集合运算符而不是配置占位符。
+
+模板结果的类型规则：
+
+- 整串只有**一个** `#{}` 且无字面量 → 返回表达式原始值，按目标类型转换（`#{2+3}` → `int 5`）。
+- 含字面量或多段 → 拼成字符串（`n=#{2+3}` → `"n=5"`）。
+
+一个易错点：`#{${app.name}}` 里替换后是 `#{demo}`，会被当成「根对象上的 `demo` 标识符」而不是字符串。
+字符串值要写在单引号里：`#{'${app.name}'}`。这与 SpEL 一致。
+
+
+已实现的语法（`SharpBoot.Expressions`）：
+
+| 类别 | 支持 |
+|---|---|
+| 字面量 | 单引号字符串（`''` 转义）、十进制/十六进制整数、浮点（含指数与 `d/m/f/l` 后缀）、`true`/`false`/`null` |
+| 变量 | `#root`、`#this`、`#name`，并支持 `#name = value` 赋值 |
+| 成员访问 | 属性/字段链 `a.b.c`（忽略大小写）、索引 `a[0]`、`map['k']`、字符串下标 |
+| 方法调用 | 实例 `a.M(x)`、裸调用 `M(x)`（在根对象上）、静态 `Type.M(x)` 与 `T(Type).M(x)` |
+| 类型与构造 | `T(System.DateTime)`、`new Type(args)`（含无参构造） |
+| 内联集合 | 列表 `{1, 2, 3}`、字典 `#{'a': 1}` |
+| 集合运算 | 筛选 `.?{cond}`、投影 `.!{expr}`、首个 `.^{cond}`、末个 `.${cond}`，内部 `#this` 指当前元素 |
+| 聚合 | `count()` `sum()` `average()` `min()` `max()` `nonNull()` `distinct(keepNull?)` `sort()` |
+| Bean 引用 | `@beanName`、`@(TypeName)`，可继续取成员 |
+| 裸标识符 | 按根对象上的属性或字段取值 |
+| 算术 | `+ - * / % ^`，数值提升 `int → long → decimal → double`；`+` 支持字符串拼接与日期运算 |
+| 关系 | `< <= > >= == !=`，支持数值、字符串（序数比较）、同类型 `IComparable` |
+| 逻辑 | `and &&`、`or ||`、`xor`、`not !`，与或短路 |
+| 关系运算符 | `in`（集合/字符串）、`like`（`% _ * ?` 通配）、`matches`（正则，带 1 秒超时）、`between`、`is` |
+| 其它 | 三元 `?:`、表达式列表 `(a; b; c)` |
+
+数值提升的一个决定：不引入 `float`，浮点字面量统一是 `double`，`decimal` 优先于 `double`。
+这样 `0.1 + 0.2` 的行为与「配置里写了小数」的直觉一致，且金额不会意外降级。
+
+重载决议的一个决定：**只有数值之间允许提升**，字符串不会隐式转成其它类型。
+否则 `Pick(7)` 与 `Pick('x')` 这类重载会出现「两个都能接受」，结果取决于反射顺序。
+无法唯一确定时报错并列出候选，而不是随便挑一个。
+
+聚合与实例方法的一个决定：**聚合函数名优先于同名实例方法**。
+`List<T>` 自带 `Sort()`，但它返回 `void`，在表达式里毫无用处；
+把 `.sort()` 按聚合处理才符合「对集合做运算」的预期。
+静态调用（`Math.Max`）走静态解析分支，不受影响。
+
+`${}` 与 `#{}` 的顺序依然重要：`.${cond}` 是「取最后一个匹配」运算符，
+因此模板层必须**先**替换 `${key}` 再交给表达式引擎，
+否则配置占位符会被误当成集合运算符。这是 docs/decisions.md §6.4 的顺序约束在语法层的一个具体原因。
+
+至此 `.8` 的语法范围全部实现，剩余工作是把它接到 `[Value]` 与条件表达式上（`.9`）。
+
+
+
 AOT 模式：占位符、字面量、运算符可用；`T()` / `new` / 静态成员默认禁用。
 
 ### 6.4 优先级
@@ -427,6 +566,15 @@ Around 退出（可改写返回值，也可吞掉异常）
 
 多个切面按 `[Order]` 升序，值小者在外层。自调用（`this.Method()`）不经过代理，这一行为写进文档并用测试固化。
 
+链的实现方式（`SharpBoot.Aop`）：
+
+- `AspectAdvices` 提供五种通知原语，各自实现上述语义，链构建只负责排序。
+- 通知共享一份调用状态（参数数组、返回值、异常），因此「Around 改参数、AfterReturning 读返回值」能互相看到。
+- `Arguments` 是**可写数组**（对齐 Spring 的 `JoinPoint.getArgs()`），改元素即改实参。
+- 目标方法抛出的 `TargetInvocationException` 会被剥开，通知与调用方看到的是真实异常。
+- 同步方法上的异步通知链用 `GetAwaiter().GetResult()` 阻塞，**不切线程池**：切线程会改变 `SynchronizationContext` 语义，在 UI 或旧 ASP.NET 管道里可能死锁。
+
+
 ### 7.3 `DispatchProxy` 的已知边界（必须实测确认，见 spike）
 
 实测结论与能力矩阵见 [docs/aop-proxy.md](aop-proxy.md)。要点：
@@ -450,12 +598,32 @@ within(typePattern)
 @annotation(attrType) | @within(attrType) | @target(attrType)
 args(typePattern, ...)
 bean(namePattern)
+true()
 ```
 
 - 通配：`*` 单段任意字符，`..` 任意参数/任意包层级，`+` 子类型。
-- 组合：`&&`、`||`、`!` 与括号。
+- 组合：`&&`、`||`、`!` 与括号，也接受 `and`/`or`/`not`。
 - 匹配在启动期预编译成「类型 → 方法」索引，运行期只查表。
 - **兼容入口**：`[Pointcut(Class="*Service", Method="Get*")]` 这类 SQL-Like 属性写法保留，内部翻译成等价表达式，方便从 `Autofac.Annotation` 迁移。
+- `modifiers`（`public` 等）允许出现但被忽略：本框架只代理接口方法，可见性已由代理层确定。
+- `@annotation(Audited)` 与 `@annotation(AuditedAttribute)` 等价：注解类型按 .NET 约定带 `Attribute` 后缀，两种写法都接受。
+
+实现要点：
+
+| 类 | 职责 |
+|---|---|
+| `PointcutLexer` | 切分记号，记录「前面是否有空白」 |
+| `PointcutParser` | 优先级：`!` > `&&` > `||` |
+| `PointcutMatcher` | 把语法树作用到 `PointcutTarget`（方法 + 声明类型 + Bean 名） |
+| `SqlLikePointcutTranslator` | 老库属性写法 → 等价表达式 |
+
+**空白必须保留为一个标记。** `execution(* Submit(..))` 里返回类型与方法名只用空白分隔，
+而 `My.Ns.Service` 里各段用点连接。词法层丢弃空白后两者无法区分，
+因此每个记号携带 `PrecededBySpace`，语法层据此判断模式边界。
+
+`within` 同时用于类型匹配与三元组 `@within` 的区分：前者匹配声明类型，后者检查注解。
+`@target` 则沿继承链检查运行时类型——这是它与 `@within` 的唯一区别。
+
 
 ## 8. 与 `Autofac.Annotation` 的刻意差异
 

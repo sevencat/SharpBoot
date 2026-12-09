@@ -13,8 +13,14 @@ public interface IAspectInvocation
     /// <summary>被调用的目标方法（实现类型上的方法，而非接口方法）。</summary>
     MethodInfo Method { get; }
 
-    /// <summary>调用参数。改写数组元素可改变传给目标方法的实参。</summary>
-    IReadOnlyList<object?> Arguments { get; }
+    /// <summary>
+    /// 调用参数。这是目标方法的实际参数数组，改写元素即可改变传给目标方法的实参。
+    /// </summary>
+    /// <remarks>
+    /// 刻意用数组而不是只读列表：Spring 的 <c>JoinPoint.getArgs()</c> 同样返回可写数组，
+    /// 参数改写（脱敏、补默认值）是常见需求。长度由方法签名决定，不应改变。
+    /// </remarks>
+    object?[] Arguments { get; }
 
     /// <summary>返回值。通知可在调用后改写，或在短路时直接设置。</summary>
     object? ReturnValue { get; set; }

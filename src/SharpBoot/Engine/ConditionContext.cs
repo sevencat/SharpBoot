@@ -139,6 +139,6 @@ internal sealed class ConditionContext : IConditionContext
 
         public object? Root { get; }
 
-        public IReadOnlyDictionary<string, object?> Variables { get; } = new Dictionary<string, object?>();
+        public IDictionary<string, object?> Variables { get; } = new Dictionary<string, object?>();
     }
 }

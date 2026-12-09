@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <AssemblyName>SharpBoot.DryIoc</AssemblyName>
+    <RootNamespace>SharpBoot.DryIoc</RootNamespace>
+    <PackageId>Sevencat.SharpBoot.DryIoc</PackageId>
+    <Description>SharpBoot 的 DryIoc 后端实现。DryIoc 以源码形式内嵌（public 类型已为 internal），对外不暴露任何 DryIoc 类型。</Description>
+    <PackageTags>spring;ioc;di;aop;dryioc</PackageTags>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SharpBoot\SharpBoot.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      DryIoc 以源码方式引入（来源：NuGet 包 DryIoc.Internal 6.0.1，该包就是
+      「public 类型已改为 internal」的源码包），因此不需要 ILRepack：
+      类型在编译期就已经是 internal，既不会泄漏到公开 API，
+      也不会与用户自己引用的 DryIoc.dll 冲突。
+
+      源码放在 ThirdParty\DryIoc\，由 SDK 的默认 Compile glob 自动包含，
+      不要在这里再写 <Compile Include>——会触发 NETSDK1022 重复项。
+
+      本地化改动只有两处，均不改逻辑：
+      1. 每个文件补 #nullable disable 与一组 #pragma warning disable
+         （上游 Expression/ImTools 已有，Container 与 Messages 缺）。
+      2. 无其它修改。升级时重新从包内复制并重跑补丁脚本即可。
+    -->
+    <None Include="ThirdParty\DryIoc\LICENSE.txt" Pack="true" PackagePath="third-party\DryIoc-LICENSE.txt" Visible="false" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <!-- 上游源码已经 auto-generated 且我们加了 pragma，这里再兜一层，
+         避免不同 SDK 版本新增的分析器规则把第三方代码报成错误。 -->
+    <NoWarn>$(NoWarn);CS1591;CS0618;CS0649;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625</NoWarn>
+  </PropertyGroup>
+
+</Project>

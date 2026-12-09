@@ -16,10 +16,11 @@ Spring Boot 风格的 .NET IoC 注解框架。目标是把 Spring 的那套注�
 |---|---|
 | `Sevencat.SharpBoot` | 门面兼引擎：注解、容器无关 SPI、SpEL 表达式引擎、装配编排（**零 NuGet 依赖**） |
 | `Sevencat.SharpBoot.Autofac` | Autofac 后端，`Autofac.dll` 以 ILRepack 内部化内嵌 |
+| `Sevencat.SharpBoot.DryIoc` | DryIoc 后端，DryIoc 以**源码**内嵌（public 类型已为 internal），无需 ILRepack |
 | `Sevencat.SharpBoot.Configuration.Microsoft` | 可选：把 `IConfiguration` 适配成 SharpBoot 的 `IConfigurationView` |
 
 ```bash
-dotnet add package Sevencat.SharpBoot.Autofac
+dotnet add package Sevencat.SharpBoot.Autofac     # 或 Sevencat.SharpBoot.DryIoc
 dotnet add package Sevencat.SharpBoot.Configuration.Microsoft   # 需要读 appsettings.json 时
 ```
 

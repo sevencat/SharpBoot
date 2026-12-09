@@ -1,6 +1,7 @@
 using System.Text;
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
+using SharpBoot.Expressions;
 
 namespace SharpBoot.Configuration;
 
@@ -23,6 +24,9 @@ public sealed class PlaceholderPropertyResolver : IConfigurationValueResolver
     private readonly IConfigurationView _withFallback;
     private readonly IConfigurationView _withOverride;
     private readonly IReadOnlyList<string> _activeProfiles;
+    private readonly IExpressionEngine? _expressions;
+    private readonly IContainer? _container;
+    private ExpressionTemplateEvaluator? _template;
 
     /// <summary>创建实例。</summary>
     /// <param name="configuration">配置视图。</param>
@@ -31,14 +35,22 @@ public sealed class PlaceholderPropertyResolver : IConfigurationValueResolver
     /// 环境变量层；为 <see langword="null"/> 时使用真实环境变量。
     /// 三种模式（Never/Fallback/Override）按 <c>[Value]</c> 上的声明各取所需。
     /// </param>
+    /// <param name="expressions">
+    /// 表达式引擎；为 <see langword="null"/> 时不支持 <c>#{}</c>，遇到会抛出明确错误。
+    /// </param>
+    /// <param name="container">容器；供 <c>@bean</c> 取 Bean。</param>
     public PlaceholderPropertyResolver(
         IConfigurationView configuration,
         IReadOnlyList<string>? activeProfiles = null,
-        EnvironmentConfigurationView? environment = null)
+        EnvironmentConfigurationView? environment = null,
+        IExpressionEngine? expressions = null,
+        IContainer? container = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         _configuration = configuration;
         _activeProfiles = activeProfiles ?? [];
+        _expressions = expressions;
+        _container = container;
 
         var env = environment ?? new EnvironmentConfigurationView();
         _withFallback = EnvironmentConfigurationView.Wrap(configuration, EnvironmentVariableMode.Fallback, env);
@@ -67,7 +79,58 @@ public sealed class PlaceholderPropertyResolver : IConfigurationValueResolver
                 $"{memberDescription} 无法解析配置 '{text}'：配置源中不存在对应键。");
         }
 
-        return ConfigurationValueConverter.Convert(resolved, targetType, memberDescription, text);
+        return ApplyExpressionAndConvert(resolved, targetType, memberDescription, text);
+    }
+
+    /// <summary>
+    /// 替换完占位符后的收尾：先求值 <c>#{}</c>，再按目标类型转换。
+    /// </summary>
+    /// <param name="resolved">已替换占位符的文本。</param>
+    /// <param name="targetType">目标类型。</param>
+    /// <param name="memberDescription">用于错误定位的成员描述。</param>
+    /// <param name="original">原始配置文本。</param>
+    /// <returns>转换后的值。</returns>
+    /// <remarks>
+    /// 两个公开重载共用这段逻辑，避免「一个支持表达式、另一个不支持」的隐蔽差异。
+    /// </remarks>
+    private object? ApplyExpressionAndConvert(
+        string resolved,
+        Type targetType,
+        string memberDescription,
+        string original)
+    {
+        // 顺序不能反：.${cond} 是集合运算符，必须先吃掉配置占位符。
+        if (!ExpressionTemplate.ContainsExpression(resolved))
+        {
+            return ConfigurationValueConverter.Convert(resolved, targetType, memberDescription, original);
+        }
+
+        var template = EvaluateTemplate(resolved, memberDescription);
+
+        if (template.IsSingleExpression)
+        {
+            if (template.Value is null)
+            {
+                return null;
+            }
+
+            // 单一表达式保留原始类型：直接按目标类型转换它的文本表示，
+            // 不经字符串拼接，避免 double 之类的格式化差异。
+            return template.Value.GetType() == targetType
+                ? template.Value
+                : ConfigurationValueConverter.Convert(
+                    Convert.ToString(template.Value, System.Globalization.CultureInfo.InvariantCulture)
+                        ?? string.Empty,
+                    targetType,
+                    memberDescription,
+                    original);
+        }
+
+        return ConfigurationValueConverter.Convert(
+            Convert.ToString(template.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
+            targetType,
+            memberDescription,
+            original);
     }
 
     /// <inheritdoc />
@@ -140,7 +203,37 @@ public sealed class PlaceholderPropertyResolver : IConfigurationValueResolver
             return null;
         }
 
-        return ConfigurationValueConverter.Convert(resolved, targetType, memberDescription, text);
+        return ApplyExpressionAndConvert(resolved, targetType, memberDescription, text);
+    }
+
+    /// <summary>
+    /// 求值模板里的 <c>#{}</c> 片段。
+    /// </summary>
+    /// <param name="text">已替换占位符的文本。</param>
+    /// <param name="memberDescription">用于错误定位的成员描述。</param>
+    /// <returns>模板结果。</returns>
+    private TemplateResult EvaluateTemplate(string text, string memberDescription)
+    {
+        if (_expressions is null)
+        {
+            throw new InjectionException(
+                $"{memberDescription} 的配置 '{text}' 含表达式，但未配置 IExpressionEngine。"
+                + "请在构造 PlaceholderPropertyResolver 时传入表达式引擎。");
+        }
+
+        _template ??= new ExpressionTemplateEvaluator(_expressions);
+
+        try
+        {
+            return _template.Evaluate(
+                text,
+                new ExpressionContext(root: null, container: _container));
+        }
+        catch (ExpressionException ex)
+        {
+            throw new InjectionException(
+                $"{memberDescription} 的配置 '{text}' 表达式求值失败：{ex.Message}", ex);
+        }
     }
 
     /// <summary>

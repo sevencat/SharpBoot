@@ -41,6 +41,9 @@ public static class DiagnosticCodes
     /// <summary>单例预实例化失败。</summary>
     public const string EagerInstantiationFailed = "SB1019";
 
+    /// <summary>开放泛型注册在后端能力上有降级（如属性注入、AOP 不生效）。</summary>
+    public const string OpenGenericNotSupported = "SB1070";
+
     /// <summary><c>[Import]</c> 指定的类型既不是组件也不是 <c>IImportSelector</c>。</summary>
     public const string ImportTypeIgnored = "SB1020";
 

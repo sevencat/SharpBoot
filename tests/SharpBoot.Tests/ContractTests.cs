@@ -97,6 +97,44 @@ public sealed class PublicApiTests
     }
 
     [Fact]
+    public void DryIoc后端不暴露任何DryIoc类型()
+    {
+        var assembly = typeof(SharpBoot.DryIoc.DryIocContainerBackend).Assembly;
+        Assert.Equal("SharpBoot.DryIoc", assembly.GetName().Name);
+
+        // DryIoc 以源码内嵌且 public 类型已改为 internal：
+        // 若这里能拿到 public 的 DryIoc 类型，说明内嵌方式退化成了普通引用。
+        var leaked = assembly
+            .GetExportedTypes()
+            .Where(static type => type.Namespace is not null
+                && type.Namespace.StartsWith("DryIoc", StringComparison.Ordinal))
+            .Select(static type => type.FullName)
+            .ToList();
+
+        Assert.Empty(leaked);
+
+        // 公开面应当只有我们自己的类型（命名空间以 SharpBoot 开头）。
+        Assert.All(
+            assembly.GetExportedTypes(),
+            static type => Assert.StartsWith("SharpBoot", type.Namespace ?? string.Empty, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DryIoc后端确实内嵌了容器实现()
+    {
+        var assembly = typeof(SharpBoot.DryIoc.DryIocContainerBackend).Assembly;
+
+        var embedded = assembly
+            .GetTypes()
+            .Where(static type => type.Namespace is not null
+                && type.Namespace.StartsWith("DryIoc", StringComparison.Ordinal))
+            .ToList();
+
+        Assert.NotEmpty(embedded);
+        Assert.All(embedded, static type => Assert.False(type.IsPublic));
+    }
+
+    [Fact]
     public void 公开API不暴露容器类型()
     {
         var offenders = new List<string>();

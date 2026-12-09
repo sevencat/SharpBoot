@@ -427,3 +427,4 @@ FodyWeavers.xsd
 /.codebuddy
 /AGENTS.md
 /.bdsharp/bdsharp.db
+/.bdsharp/last-touched

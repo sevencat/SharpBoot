@@ -48,8 +48,14 @@ public interface IExpressionContext
     /// <summary>表达式根对象，对应 <c>#root</c>。</summary>
     object? Root { get; }
 
-    /// <summary>自定义变量，对应 <c>#name</c>。</summary>
-    IReadOnlyDictionary<string, object?> Variables { get; }
+    /// <summary>
+    /// 自定义变量，对应 <c>#name</c>。
+    /// </summary>
+    /// <remarks>
+    /// 刻意用可写字典：表达式支持 <c>#name = value</c> 赋值，
+    /// 且求值过程中写入的变量应当被调用方观察到（与 Spring 的变量绑定一致）。
+    /// </remarks>
+    IDictionary<string, object?> Variables { get; }
 }
 
 /// <summary>

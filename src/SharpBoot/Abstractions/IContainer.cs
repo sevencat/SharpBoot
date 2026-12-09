@@ -19,6 +19,17 @@ public interface IContainer : IDisposable, IAsyncDisposable
     /// <returns>实例，或 <see langword="null"/>。</returns>
     object? ResolveOptional(ServiceKey key);
 
+    /// <summary>
+    /// 只按名称解析实例，不限定服务类型。
+    /// </summary>
+    /// <param name="name">Bean 名称。</param>
+    /// <returns>实例；没有该名称的注册时返回 <see langword="null"/>。</returns>
+    /// <remarks>
+    /// 供表达式里的 <c>@beanName</c> 使用：调用方只知道名字，不知道类型。
+    /// 同一名称被多个类型注册时返回第一个匹配，由后端保证顺序稳定。
+    /// </remarks>
+    object? ResolveOptionalByName(string name);
+
     /// <summary>解析指定服务类型的全部注册，顺序由后端保证稳定。</summary>
     /// <param name="serviceType">服务类型。</param>
     /// <returns>实例列表；没有注册时为空列表。</returns>

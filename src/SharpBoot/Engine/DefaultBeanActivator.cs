@@ -536,7 +536,8 @@ public sealed class DefaultBeanActivator : IBeanActivator
             return CreateObjectFactory(inner, qualifier, context, name);
         }
 
-        // IEnumerable<T>：拿到该服务的全部注册。
+        // IEnumerable<T>：拿到该服务的全部无名注册。
+        // 暂不支持 List<T> / IList<T> 等其它集合形态（见 docs/decisions.md §5.5）。
         if (targetType.IsGenericType && targetType.GetGenericTypeDefinition() == typeof(IEnumerable<>))
         {
             var inner = targetType.GetGenericArguments()[0];
@@ -632,6 +633,16 @@ public sealed class DefaultBeanActivator : IBeanActivator
     private static object CreateObjectFactoryCore<T>(IActivationContext context, string? qualifier)
         => new ActivationObjectFactory<T>(context, qualifier);
 
+    /// <summary>
+    /// 构造 <c>IEnumerable&lt;T&gt;</c> 注入所需的数组。
+    /// </summary>
+    /// <param name="inner">元素类型。</param>
+    /// <param name="context">激活上下文。</param>
+    /// <returns>元素数组。</returns>
+    /// <remarks>
+    /// 返回数组而不是 <c>List&lt;T&gt;</c>：数组同时满足
+    /// <c>IEnumerable&lt;T&gt;</c>，是与后端能力无关的最小形态。
+    /// </remarks>
     private static object CreateSequence(Type inner, IActivationContext context)
     {
         var all = context.Container.ResolveAll(inner);
