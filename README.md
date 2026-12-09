@@ -40,8 +40,18 @@ dotnet add package Sevencat.SharpBoot.Configuration.Microsoft   # 需要读 apps
 ## 构建
 
 ```bash
+dotnet tool restore        # 首次：还原 ilrepack（用于内嵌容器）
 dotnet build SharpBoot.sln
 dotnet test SharpBoot.sln
+```
+
+`SharpBoot.Autofac` 在每次构建结束后把 `Autofac.dll` 内嵌进自身并 `internalize`，
+因此输出目录里只有一个 `SharpBoot.Autofac.dll`。跳过 `dotnet tool restore` 会在这里报错。
+
+打包会额外验证产物里没有独立的容器程序集：
+
+```bash
+dotnet pack SharpBoot.sln -c Release -o artifacts
 ```
 
 ## 许可

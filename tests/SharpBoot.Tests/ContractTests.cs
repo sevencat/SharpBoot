@@ -109,7 +109,8 @@ public sealed class PublicApiTests
                 if (ns is not null
                     && (ns.StartsWith("Autofac", StringComparison.Ordinal)
                         || ns.StartsWith("DryIoc", StringComparison.Ordinal)
-                        || ns.StartsWith("Castle", StringComparison.Ordinal)))
+                        || ns.StartsWith("Castle", StringComparison.Ordinal)
+                        || ns.StartsWith("Microsoft.Extensions.Configuration", StringComparison.Ordinal)))
                 {
                     offenders.Add($"{type.FullName} -> {referenced.FullName}");
                 }
@@ -128,6 +129,73 @@ public sealed class PublicApiTests
         Assert.Contains("IIocModule", names);
         Assert.DoesNotContain("Module", names);
         Assert.DoesNotContain("ApplicationModule", names);
+    }
+
+    [Fact]
+    public void 后端程序集不引用任何具体容器程序集()
+    {
+        var references = typeof(AutofacContainerBackend).Assembly
+            .GetReferencedAssemblies()
+            .Select(static name => name.Name ?? string.Empty)
+            .ToArray();
+
+        // 合并后容器已内嵌，不应再有 Autofac 的程序集引用。
+        // 对 SharpBoot 的引用是正常的（门面包），SharpBoot.dll 被误合并的情况
+        // 由「后端程序集不包含 SharpBoot 命名空间的类型」单独守。
+        Assert.DoesNotContain(references, name => name.StartsWith("Autofac", StringComparison.Ordinal));
+        Assert.DoesNotContain("DryIoc", references);
+        Assert.DoesNotContain("Castle", references);
+    }
+
+    [Fact]
+    public void 后端程序集不包含SharpBoot命名空间的类型()
+    {
+        var backendAssembly = typeof(AutofacContainerBackend).Assembly;
+
+        // 这条守的是合并事故：ILRepack 若把 SharpBoot.dll 也内联进来，
+        // SharpBoot.Abstractions 会出现第二份 internal 副本，
+        // 下游调用后端时以 MissingMethodException 炸掉，且原因极难定位。
+        var leaked = backendAssembly
+            .GetTypes()
+            .Where(static type => type.Namespace is not null
+                && type.Namespace.StartsWith("SharpBoot", StringComparison.Ordinal)
+                && !type.Namespace.StartsWith("SharpBoot.Autofac", StringComparison.Ordinal))
+            .Select(static type => type.FullName)
+            .ToList();
+
+        Assert.Empty(leaked);
+    }
+
+    [Fact]
+    public void 后端程序集确实内嵌了容器实现()
+    {
+        var backendAssembly = typeof(AutofacContainerBackend).Assembly;
+
+        // 内嵌后的容器类型应当是 internal：既证明合并成功，也证明不可能被外部误用。
+        var embedded = backendAssembly
+            .GetTypes()
+            .Where(static type => type.Namespace is not null
+                && type.Namespace.StartsWith("Autofac", StringComparison.Ordinal))
+            .ToList();
+
+        Assert.NotEmpty(embedded);
+        Assert.All(embedded, static type => Assert.False(type.IsPublic));
+    }
+
+    [Fact]
+    public void 门面包不引用门面以外的容器或配置程序集()
+    {
+        var references = typeof(IContainer).Assembly
+            .GetReferencedAssemblies()
+            .Select(static name => name.Name ?? string.Empty)
+            .ToArray();
+
+        Assert.DoesNotContain(references, name => name.StartsWith("Autofac", StringComparison.Ordinal));
+        Assert.DoesNotContain(references, name => name.StartsWith("DryIoc", StringComparison.Ordinal));
+        Assert.DoesNotContain(references, name => name.StartsWith("Castle", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            references,
+            name => name.StartsWith("Microsoft.Extensions.Configuration", StringComparison.Ordinal));
     }
 
     private static IEnumerable<Type> ExportedTypes()

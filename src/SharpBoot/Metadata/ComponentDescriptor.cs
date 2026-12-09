@@ -23,6 +23,9 @@ public enum RegistrationSource
 
     /// <summary>由配置属性绑定产出。</summary>
     ConfigurationProperties = 4,
+
+    /// <summary>由 <c>SharpBoot.imports</c> 清单读到的自动配置类。</summary>
+    AutoConfiguration = 5,
 }
 
 /// <summary>

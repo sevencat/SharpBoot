@@ -8,13 +8,68 @@
     <Description>SharpBoot 的 Autofac 后端实现。容器程序集以 ILRepack 内部化内嵌，对外不暴露任何 Autofac 类型。</Description>
     <PackageTags>spring;ioc;di;aop;autofac</PackageTags>
     <IsPackable>true</IsPackable>
+
+    <!-- 内嵌后端开关：设为 false 时产出「普通依赖 Autofac」的版本，便于排障或与真实 Autofac 共存。 -->
+    <EmbedBackend Condition="'$(EmbedBackend)' == ''">true</EmbedBackend>
+
+    <!-- 内嵌的容器程序集版本，升级时需重新验证合并产物与 API 审批。 -->
+    <EmbeddedBackendVersion>9.3.5</EmbeddedBackendVersion>
+
+    <!-- 合并产物覆盖了常规输出，关闭快速检查以免 IDE 反复重编。 -->
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\SharpBoot\SharpBoot.csproj" />
-    <!-- PrivateAssets=all：不把 Autofac 声明成 NuGet 依赖，避免与内嵌副本撞类型标识。
-         ExcludeAssets=runtime 由打包任务（sharpboot-272972.19）在 ILRepack 接入后追加。 -->
-    <PackageReference Include="Autofac" Version="9.3.5" PrivateAssets="all" />
+
+    <!-- PrivateAssets=all：Autofac 不流向父项目，因此不会出现在 nupkg 的依赖列表里，
+         避免用户同时装到真实的 Autofac.dll 与内嵌副本撞类型标识。
+         runtime 资产因此也不会被复制到输出目录——这正好是我们想要的：
+         ILRepack 直接从 NuGet 缓存取原 DLL，bin 里只留合并后的单个文件。 -->
+    <PackageReference Include="Autofac" Version="$(EmbeddedBackendVersion)" PrivateAssets="all" />
   </ItemGroup>
+
+  <Target Name="WarnNotEmbedding" BeforeTargets="Pack" Condition="'$(EmbedBackend)' != 'true'">
+    <Warning Text="EmbedBackend=false：$(PackageId) 将声明对 Autofac 的常规依赖，不再内嵌。" />
+  </Target>
+
+  <!--
+    用 dotnet-ilrepack 本地工具合并，而不是 ILRepack 的 MSBuild task。
+    原因：那个 task 会额外把项目引用的程序集也纳入合并，实测会把 SharpBoot.dll
+    一并吞进来，导致 SharpBoot.Abstractions 出现第二份 internal 副本，
+    下游调用后端时以 MissingMethodException 炸掉。直接调命令行可精确控制输入。
+
+    前置：仓库根有 .config/dotnet-tools.json，首次使用需 `dotnet tool restore`。
+  -->
+  <Target
+    Name="MergeEmbeddedBackend"
+    AfterTargets="Build"
+    Condition="'$(EmbedBackend)' == 'true' and '$(TargetFramework)' != ''">
+
+    <PropertyGroup>
+      <!-- 用 Path.Combine 拼路径：Windows 与 Linux 的分隔符不同，
+            手写反斜杠在 CI 上会被当成普通字符。 -->
+      <_BackendDir>$([System.IO.Path]::Combine('$(NuGetPackageRoot)', 'autofac', '$(EmbeddedBackendVersion)', 'lib', '$(TargetFramework)'))</_BackendDir>
+      <_EmbeddedBackendPath>$([System.IO.Path]::Combine('$(_BackendDir)', 'Autofac.dll'))</_EmbeddedBackendPath>
+    </PropertyGroup>
+
+    <Error
+      Condition="!Exists('$(_EmbeddedBackendPath)')"
+      Text="找不到内嵌的 Autofac 程序集：$(_EmbeddedBackendPath)。请先还原包，或检查 EmbeddedBackendVersion。" />
+
+    <Error
+      Condition="'@(IntermediateAssembly)' == ''"
+      Text="拿不到 csc 的中间输出 @(IntermediateAssembly)，无法合并。" />
+
+    <!-- 主输入用 csc 的原始输出 @(IntermediateAssembly)（在 obj 目录），
+         不用 $(TargetPath)：后者上一次可能已是合并产物，再合并会重复叠加。
+         输出直接写 $(TargetPath)，不再经中间文件复制，避免两者同名互相干扰。
+         /internalize 把 Autofac 的类型全部改为 internal，对外公开面只剩 SharpBoot.*。 -->
+    <Exec
+      WorkingDirectory="$(MSBuildProjectDirectory)"
+      Command="dotnet ilrepack /out:&quot;$(TargetPath)&quot; /internalize /parallel /xmldocs /lib:&quot;$(_BackendDir)&quot; &quot;@(IntermediateAssembly->'%(FullPath)')&quot; &quot;$(_EmbeddedBackendPath)&quot;" />
+
+    <Message Importance="high" Text="已内嵌 Autofac $(EmbeddedBackendVersion) 到 $(AssemblyName).dll" />
+  </Target>
 
 </Project>

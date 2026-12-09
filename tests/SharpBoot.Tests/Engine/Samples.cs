@@ -97,8 +97,9 @@ public sealed class Consumer
     public void Configure(ISingleService single) => FromMethod = single;
 }
 
-/// <summary>属性注入形成的环。</summary>
+/// <summary>属性注入形成的环。标 Lazy 是为了不参与单例预实例化（构造时必然失败）。</summary>
 [Component]
+[Lazy]
 public sealed class PropertyCycleA
 {
     /// <summary>指向 B。</summary>
@@ -106,8 +107,9 @@ public sealed class PropertyCycleA
     public PropertyCycleB? B { get; set; }
 }
 
-/// <summary>属性注入形成的环。</summary>
+/// <summary>属性注入形成的环。标 Lazy 是为了不参与单例预实例化。</summary>
 [Component]
+[Lazy]
 public sealed class PropertyCycleB
 {
     /// <summary>指向 A。</summary>
@@ -115,8 +117,9 @@ public sealed class PropertyCycleB
     public PropertyCycleA? A { get; set; }
 }
 
-/// <summary>构造器注入形成的环的左侧。</summary>
+/// <summary>构造器注入形成的环的左侧。标 Lazy 是为了不参与单例预实例化。</summary>
 [Component]
+[Lazy]
 public sealed class CtorCycleA
 {
     /// <summary>创建实例。</summary>
@@ -130,8 +133,9 @@ public sealed class CtorCycleA
     public CtorCycleB B { get; }
 }
 
-/// <summary>构造器注入形成的环的右侧。</summary>
+/// <summary>构造器注入形成的环的右侧。标 Lazy 是为了不参与单例预实例化。</summary>
 [Component]
+[Lazy]
 public sealed class CtorCycleB
 {
     /// <summary>创建实例。</summary>
@@ -145,8 +149,9 @@ public sealed class CtorCycleB
     public CtorCycleA A { get; }
 }
 
-/// <summary>缺失依赖的组件。</summary>
+/// <summary>缺失依赖的组件。标 Lazy 是为了不参与单例预实例化。</summary>
 [Component]
+[Lazy]
 public sealed class NeedsMissing
 {
     /// <summary>创建实例。</summary>

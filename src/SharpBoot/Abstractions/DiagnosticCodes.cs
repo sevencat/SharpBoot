@@ -32,6 +32,15 @@ public static class DiagnosticCodes
     /// <summary>生命周期方法签名非法（带参数或重复声明）。</summary>
     public const string LifecycleMethodInvalid = "SB1016";
 
+    /// <summary>生命周期回调执行时抛出异常。</summary>
+    public const string LifecycleCallbackFailed = "SB1017";
+
+    /// <summary>声明的依赖（<c>[DependsOn]</c>）找不到对应注册。</summary>
+    public const string DependsOnMissing = "SB1018";
+
+    /// <summary>单例预实例化失败。</summary>
+    public const string EagerInstantiationFailed = "SB1019";
+
     /// <summary><c>[Import]</c> 指定的类型既不是组件也不是 <c>IImportSelector</c>。</summary>
     public const string ImportTypeIgnored = "SB1020";
 
@@ -49,6 +58,15 @@ public static class DiagnosticCodes
 
     /// <summary>配置绑定失败（值无法转换、前缀下无配置、存在未知键）。</summary>
     public const string ConfigurationBindingFailed = "SB1042";
+
+    /// <summary>使用了条件表达式，但没有配置表达式引擎。</summary>
+    public const string ExpressionEngineMissing = "SB1060";
+
+    /// <summary>条件表达式求值抛异常。</summary>
+    public const string ExpressionEvaluationFailed = "SB1061";
+
+    /// <summary>自动配置类无法构建组件描述（例如没有可用的构造器）。</summary>
+    public const string AutoConfigurationBuildFailed = "SB1053";
 
     /// <summary>自动配置清单无法解析（类型不存在、缺少注解、无法读取）。</summary>
     public const string AutoConfigurationManifestInvalid = "SB1050";

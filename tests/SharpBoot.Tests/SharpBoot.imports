@@ -9,3 +9,6 @@ SharpBoot.Tests.AutoConfiguration.Samples.HighestPriorityAutoConfiguration
 SharpBoot.Tests.AutoConfiguration.Samples.EarlyAutoConfiguration
 SharpBoot.Tests.AutoConfiguration.Samples.CycleBAutoConfiguration
 SharpBoot.Tests.AutoConfiguration.Samples.DoesNotExist
+SharpBoot.Tests.Engine.Samples.StorageAutoConfiguration
+SharpBoot.Tests.Engine.Samples.StorageConsumerAutoConfiguration
+SharpBoot.Tests.Engine.Samples.NeverAutoConfiguration

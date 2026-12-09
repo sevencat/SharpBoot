@@ -22,6 +22,10 @@ jobs:
             8.0.x
             10.0.x
 
+      # SharpBoot.Autofac 用 dotnet-ilrepack 内嵌容器，工具在仓库根的工具清单里。
+      - name: Restore tools
+        run: dotnet tool restore
+
       - name: Restore
         run: dotnet restore SharpBoot.sln
 
@@ -30,3 +34,23 @@ jobs:
 
       - name: Test
         run: dotnet test SharpBoot.sln -c Release --no-build --logger "console;verbosity=normal"
+
+      # 打包会触发一次内嵌合并，同时验证 nupkg 里不含 Autofac.dll。
+      - name: Pack
+        run: dotnet pack SharpBoot.sln -c Release --no-build -o artifacts
+
+      - name: Verify no embedded container leaked into packages
+        run: |
+          set -e
+          for pkg in artifacts/*.nupkg; do
+            echo "检查 $pkg"
+            if unzip -l "$pkg" | grep -Ei '/(Autofac|DryIoc|Castle)\.(Core\.)?dll'; then
+              echo "打包产物里出现了独立的容器程序集，内嵌失败"
+              exit 1
+            fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nupkgs
+          path: artifacts/*.nupkg

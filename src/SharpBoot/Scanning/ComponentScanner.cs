@@ -453,7 +453,14 @@ public static class ComponentScanner
             : profile.Profiles.Any(activeProfiles.Contains));
     }
 
-    private static void AppendBeanMethods(
+    /// <summary>
+    /// 把配置类上的 <c>[@Bean]</c> 方法展开成组件描述。
+    /// </summary>
+    /// <param name="configurationType">配置类。</param>
+    /// <param name="builder">描述构建器。</param>
+    /// <param name="sink">输出集合。</param>
+    /// <param name="logger">日志输出。</param>
+    internal static void AppendBeanMethods(
         Type configurationType,
         DescriptorBuilder builder,
         List<ComponentDescriptor> sink,

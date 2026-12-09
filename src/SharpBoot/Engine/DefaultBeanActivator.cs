@@ -26,6 +26,63 @@ public sealed class DefaultBeanActivator : IBeanActivator
     private readonly IPropertyResolver _propertyResolver;
     private readonly IConfigurationView? _configuration;
     private readonly ISharpBootDiagnostics? _diagnostics;
+    private LifecycleInvoker _lifecycle = LifecycleInvoker.Empty;
+    private readonly List<(object Instance, ComponentDescriptor Descriptor)> _managed = [];
+    private readonly object _managedLock = new();
+
+    /// <summary>
+    /// 装配期日志目标。引擎在创建后端前设置，用于记录每次激活。
+    /// </summary>
+    /// <remarks>
+    /// 用属性而不是构造参数，是为了不破坏已有的构造重载；
+    /// 未设置时不输出任何日志。
+    /// </remarks>
+    internal ISharpBootLogger Logger { get; set; } = NullSharpBootLogger.Instance;
+
+    /// <summary>
+    /// 设置生命周期执行器。引擎在容器构建后注入，因为后置处理器本身要从容器解析。
+    /// </summary>
+    /// <param name="invoker">执行器。</param>
+    internal void UseLifecycle(LifecycleInvoker invoker)
+    {
+        ArgumentNullException.ThrowIfNull(invoker);
+        _lifecycle = invoker;
+    }
+
+    /// <summary>
+    /// 逆序执行所有已创建实例的销毁回调（<c>[PreDestroy]</c> → <c>DestroyMethod</c>）。
+    /// </summary>
+    /// <remarks>
+    /// 由应用层在释放容器前调用。逆序是刻意的：后创建的实例可能依赖先创建的，
+    /// 释放顺序应与创建顺序相反。
+    /// </remarks>
+    internal void Shutdown()
+    {
+        List<(object Instance, ComponentDescriptor Descriptor)> snapshot;
+        lock (_managedLock)
+        {
+            snapshot = [.. _managed];
+            _managed.Clear();
+        }
+
+        for (var i = snapshot.Count - 1; i >= 0; i--)
+        {
+            try
+            {
+                _lifecycle.Destroy(snapshot[i].Instance, snapshot[i].Descriptor);
+            }
+            catch (Exception ex)
+            {
+                _diagnostics?.Write(new SharpBootDiagnostic
+                {
+                    Level = SharpBootDiagnosticLevel.Error,
+                    Code = DiagnosticCodes.LifecycleCallbackFailed,
+                    Message = $"{snapshot[i].Descriptor.DisplayName} 销毁失败：{ex.Message}",
+                    Source = snapshot[i].Descriptor.ImplementationType,
+                });
+            }
+        }
+    }
 
     /// <summary>创建实例。</summary>
     /// <param name="propertyResolver">配置值解析器。</param>
@@ -67,10 +124,14 @@ public sealed class DefaultBeanActivator : IBeanActivator
         ArgumentNullException.ThrowIfNull(registration);
         ArgumentNullException.ThrowIfNull(context);
 
-        var descriptor = registration.Descriptor
-            ?? throw new ActivationException(
-                $"注册 {registration} 未携带组件元数据，无法执行注入；请通过引擎的扫描结果注册，"
-                + "或为该注册提供工厂方法。");
+        var descriptor = registration.Descriptor;
+        if (descriptor is null)
+        {
+            // 模块手工登记的注册没有扫描元数据：退化为「按构造器创建 + 构造参数按类型解析」，
+            // 不做属性/字段注入与生命周期回调。这比直接报错更符合直觉，
+            // 也让 IocModule / 注册器能登记不参与注解体系的第三方类型。
+            return CreateWithoutDescriptor(registration, context);
+        }
 
         var state = State.Value ??= new ActivationState();
         var type = descriptor.ImplementationType;
@@ -85,12 +146,42 @@ public sealed class DefaultBeanActivator : IBeanActivator
         }
 
         state.Frames.Add(type);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         try
         {
+            if (Logger.IsEnabled(SharpBootLogLevel.Debug))
+            {
+                var depth = state.Frames.Count - 1;
+                Logger.Log(
+                    SharpBootLogLevel.Debug,
+                    $"{new string(' ', depth * 2)}创建 {descriptor.DisplayName}（{descriptor.Lifetime}）");
+            }
+
             var instance = CreateInstance(descriptor, context);
             InjectMembers(descriptor, instance, context);
             InvokeInjectionMethods(descriptor, instance, context);
-            return instance;
+
+            // 生命周期回调在注入之后、返回给容器之前执行。
+            // 后置处理器可能替换实例，因此必须使用它的返回值。
+            var initialized = _lifecycle.Initialize(instance, descriptor, context.RequestedService);
+
+            // 只为单例登记销毁回调：原型的生命周期由容器托管，应用层不应统一逆序释放。
+            if (registration.Lifetime == BeanLifetime.Singleton)
+            {
+                lock (_managedLock)
+                {
+                    _managed.Add((initialized, descriptor));
+                }
+            }
+
+            if (Logger.IsEnabled(SharpBootLogLevel.Trace))
+            {
+                Logger.Log(
+                    SharpBootLogLevel.Trace,
+                    $"完成 {descriptor.DisplayName}，耗时 {timer.Elapsed.TotalMilliseconds:F2} ms");
+            }
+
+            return initialized;
         }
         finally
         {
@@ -99,6 +190,42 @@ public sealed class DefaultBeanActivator : IBeanActivator
             {
                 State.Value = null;
             }
+        }
+    }
+
+    /// <summary>
+    /// 为缺少元数据的注册创建实例：按构造器解析参数，不做成员注入。
+    /// </summary>
+    /// <param name="registration">注册声明。</param>
+    /// <param name="context">激活上下文。</param>
+    /// <returns>实例。</returns>
+    private object CreateWithoutDescriptor(BeanRegistration registration, IActivationContext context)
+    {
+        var type = registration.ImplementationType;
+        var constructor = SelectConstructor(type);
+        var parameters = constructor.GetParameters();
+        var arguments = new object?[parameters.Length];
+
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            arguments[i] = ResolveByType(
+                parameters[i].ParameterType,
+                parameters[i],
+                qualifier: null,
+                descriptor: null,
+                context,
+                required: true,
+                displayName: $"{type.Name}.{parameters[i].Name}");
+        }
+
+        try
+        {
+            return constructor.Invoke(arguments);
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            throw new ActivationException(
+                $"创建 {type.FullName} 时构造器抛出异常：{ex.InnerException.Message}", ex.InnerException);
         }
     }
 

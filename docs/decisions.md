@@ -25,8 +25,29 @@
 2. **依赖方向单向**：实现包引用门面包，门面包不知道任何容器厂商。
 3. **内嵌的容器程序集必须 `internalize`**，因此同一进程里两个都内嵌 Autofac 的库不会互相冲突。
 4. **公开 API 不允许出现容器类型**（`Autofac.*`、`DryIoc.*`）。这是内嵌能成立的前提，也是后端可替换的保证。用 API 审批测试守住。
-5. 实现包对容器的 `PackageReference` 必须 `PrivateAssets="all"` 且 `ExcludeAssets="runtime"`，否则用户会同时装到真正的 `Autofac.dll`，与内嵌副本撞类型标识。
+5. 实现包对容器的 `PackageReference` 必须 `PrivateAssets="all"`，否则用户会同时装到真正的 `Autofac.dll`，与内嵌副本撞类型标识。副作用是运行时资产不再复制到输出目录——这正好是我们想要的，ILRepack 直接从 NuGet 缓存取原 DLL。
 6. 保留 `-p:EmbedBackend=false` 构建开关，产出「普通依赖 Autofac」的非合并版本，供排障与需要与真实 Autofac 共存的用户使用。
+
+### 1.1 内嵌的三个技术要点
+
+实现见 `src/SharpBoot.Autofac/SharpBoot.Autofac.csproj` 的 `MergeEmbeddedBackend`。
+
+**一、不要用 ILRepack 的 MSBuild task，直接调 `dotnet ilrepack` 命令行。**
+`ILRepack.Lib.MSBuild.Task` 会额外把项目引用的程序集纳入合并，实测把 `SharpBoot.dll`
+一并吞了进来，导致 `SharpBoot.Abstractions` 出现第二份 internal 副本，
+下游调用后端时以 `MissingMethodException` 炸掉且极难定位。命令行方式能精确控制输入。
+
+**二、主输入必须是 csc 的中间输出 `@(IntermediateAssembly)`（在 obj），不是 `$(TargetPath)`（在 bin）。**
+`$(TargetPath)` 上一次可能已是合并产物，再合并会把容器重复叠加，体积逐次膨胀。
+另外 `IntermediateAssembly` 是 **Item**，写成 `$(IntermediateAssembly)` 会得到空串，
+此时 ILRepack 会把容器当成主程序集，产出完全错误的产物。
+
+**三、`LibraryPath` 只给被测容器的目录，不要包含输出目录。**
+合并成功后的产物特征：体积约等于自身 + 容器，`Autofac.*` 类型全部为 `internal`，
+且**不含任何 `SharpBoot.Abstractions` 类型**。第三条由 `ContractTests` 的
+「后端程序集不包含 SharpBoot 命名空间的类型」守住。
+
+内嵌工具通过仓库根的 `.config/dotnet-tools.json` 声明，构建前需要 `dotnet tool restore`。
 
 `SharpBoot.dll` 内部组织结构（单程序集，四个命名空间）：
 
@@ -192,6 +213,25 @@ Web 相关条件（`OnWebApplication`、`OnWarDeployment`、`OnResource`、`OnJa
 
 因此 `[ConditionalOnMissingBean]` 用在普通 `[Bean]` 方法上有顺序陷阱：若目标 Bean 在之后才注册，判断会误判。用在自动配置里则由两阶段保证正确。
 
+### 4.8.1 启动编排顺序
+
+`SharpBootEngine.Start` 的固定顺序：
+
+```
+1. 扫描（ComponentScanner.Scan）          产出用户组件 + 已排序的自动配置清单
+2. 执行模块（IocModule.Configure）        可提前登记，让后续用户组件的条件看到它们
+3. 阶段一：用户侧组件逐条求值条件并注册    条件只看到此前注册
+4. 执行导入注册器（IImportBeanDefinitionRegistrar）
+5. 阶段二：自动配置逐条求值条件并注册      能看到阶段一全部
+6. 登记现成实例（AddInstance）             最后登记，可覆盖同名组件
+7. 后端 Build()
+```
+
+模块排在最前、现成实例排在最后，都是刻意的：模块通常登记基础设施（让业务组件能依赖），现成实例用于测试替身（应当能覆盖真实实现）。
+
+无元数据的注册（模块手工 `context.Add(...)`）由激活器退化为「按构造器创建 + 构造参数按类型解析」，不做成员注入与生命周期回调——这让 `IocModule` 能登记不参与注解体系的第三方类型。
+
+
 ### 4.7 AOP
 
 | 注解 | 目标 | 语义 |
@@ -217,6 +257,27 @@ Web 相关条件（`OnWebApplication`、`OnWarDeployment`、`OnResource`、`OnJa
 - `Trace`：每个注入点的目标与方式（按类型/按名/配置文本/可选）、`[Autowired]` 方法、生命周期回调、`@Bean` 产出细节。
 
 `ISharpBootLogger` 只定义 `IsEnabled` + `Log` 两个成员，接入 `Microsoft.Extensions.Logging` 只需三行适配器。**调用方必须先查 `IsEnabled` 再拼接消息**——扫描期遍历大量类型，无条件拼接会让「关掉日志」变成纯浪费。
+
+接入示例（放在使用方，不需要额外依赖）：
+
+```csharp
+sealed class MsLogger(ILogger logger) : ISharpBootLogger
+{
+    public bool IsEnabled(SharpBootLogLevel level) => logger.IsEnabled(Map(level));
+
+    public void Log(SharpBootLogLevel level, string message, Exception? error = null)
+        => logger.Log(Map(level), error, "{Message}", message);
+
+    static LogLevel Map(SharpBootLogLevel level) => level switch
+    {
+        SharpBootLogLevel.Trace => LogLevel.Trace,
+        SharpBootLogLevel.Debug => LogLevel.Debug,
+        SharpBootLogLevel.Information => LogLevel.Information,
+        SharpBootLogLevel.Warning => LogLevel.Warning,
+        _ => LogLevel.Error,
+    };
+}
+```
 
 报告与诊断的分工：`SharpBootDiagnostic` 只记「有问题的」事件；`RegistrationReport` 记录「全部决策」，包括正常注册项与被跳过项及原因。报告默认关闭，因为它要为每条决策保留类型引用与文本。
 
@@ -256,6 +317,17 @@ Web 相关条件（`OnWebApplication`、`OnWarDeployment`、`OnResource`、`OnJa
 ```
 
 支持 `IAsyncDisposable`，异步路径优先。
+
+补充约定：
+
+- 生命周期方法必须无参；允许返回 `void`/`Task`/`ValueTask`，引擎同步等待。
+- 销毁回调**逆序**执行（后创建的先销毁），且单个回调失败只记诊断、不中断其它资源释放。
+- 重复 `Dispose()` 只执行一次销毁。
+- `[DependsOn]` 缺失只记诊断，不阻止启动。
+- **单例默认 eager**：容器构建完成后立即实例化所有非 `[Lazy]` 单例，让配置错误在启动期暴露。
+  单个失败记 `SB1019` 并继续，避免一个 Bean 坏掉就看不到其它诊断。
+- `IBeanPostProcessor` 与 `IOrderedStartable` 本身也是 Bean，但后置处理器**不会处理自己**（避免递归）。
+- 启动钩子按 `Index` 升序、再按类型全名排序执行，且在预实例化之后。
 
 ## 6. 配置与表达式
 
@@ -357,10 +429,16 @@ Around 退出（可改写返回值，也可吞掉异常）
 
 ### 7.3 `DispatchProxy` 的已知边界（必须实测确认，见 spike）
 
-- 泛型约束接口（`IRepository<T> where T : class`）无法代理，命中时抛带类型名与处理建议的明确异常。
-- 不拦截 `object` 成员（`ToString`/`Equals`/`GetHashCode`）。
-- 每次调用有 `object[]` 分配与值类型装箱开销；用缓存的接口方法映射与预编译委托降低。
-- `RuntimeFeature.IsDynamicCodeSupported == false`（NativeAOT）时切换到 `NullProxyFactory`，AOP 整体降级为 no-op，只记一条启动诊断。
+实测结论与能力矩阵见 [docs/aop-proxy.md](aop-proxy.md)。要点：
+
+- **类代理不可用**：非接口类型抛 `ArgumentException`（不是 `NotSupportedException`），`IProxyFactory` 须自行按 `IsInterface` 判断。
+- **代理基类必须 public 且非 sealed**，否则 `Create` 直接失败。
+- **泛型接口闭合为具体类型可以代理**；只有把**开放泛型定义**当接口类型时才失败。因此开放泛型注册需要在解析到闭合类型时再创建代理。
+- 不拦截 `object` 成员（`ToString`/`Equals`/`GetHashCode`）—— 切面对这三个无效，需写入文档。
+- 一次调用只代理一个接口，多接口实现需按服务接口分别创建。
+- ref/out 参数正常传递。
+- **性能**：直调约 4.6 ns，代理拦截约 85 ns，**约 19–21 倍**。每次调用固定分配 `object[]` 并反射转发，这是结构性的；预编译委托能省掉反射部分。
+- `RuntimeFeature.IsDynamicCodeSupported == false` 时不做自动降级（AOT 不在支持范围），`NullProxyFactory` 仅用于用户显式关闭代理。
 
 ### 7.4 Pointcut 语法
 
