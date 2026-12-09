@@ -16,8 +16,14 @@ public sealed class PropertySourceAttribute : Attribute
     /// <summary>配置源标识。</summary>
     public string Path { get; }
 
-    /// <summary>叠加顺序，值小者在前（先加载、优先级低）。</summary>
-    public int Order { get; set; }
+    /// <summary>
+    /// 叠加顺序，值小者先加载（优先级低）。
+    /// </summary>
+    /// <remarks>
+    /// 为 <see langword="null"/> 时不参与排序，按源码声明顺序排列——这样「后声明的覆盖先声明的」
+    /// 符合直觉，也不需要用户为每个来源都填数字。
+    /// </remarks>
+    public int? Order { get; set; }
 
     /// <summary>为 <see langword="true"/> 时，来源缺失不报错。</summary>
     public bool Optional { get; set; }

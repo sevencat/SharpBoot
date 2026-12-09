@@ -12,9 +12,12 @@
 
 | NuGet 包 ID | 程序集名 | 根命名空间 | 内容 |
 |---|---|---|---|
-| `Sevencat.SharpBoot` | `SharpBoot.dll` | `SharpBoot` | 门面兼引擎 |
+| `Sevencat.SharpBoot` | `SharpBoot.dll` | `SharpBoot` | 门面兼引擎，**零 NuGet 依赖** |
 | `Sevencat.SharpBoot.Autofac` | `SharpBoot.Autofac.dll` | `SharpBoot.Autofac` | Autofac 后端，ILRepack 内嵌 `Autofac.dll` |
+| `Sevencat.SharpBoot.Configuration.Microsoft`（可选） | `SharpBoot.Configuration.Microsoft.dll` | `SharpBoot.Configuration.Microsoft` | `IConfiguration` → `IConfigurationView` 适配器 |
 | `Sevencat.SharpBoot.DryIoc`（将来） | `SharpBoot.DryIoc.dll` | `SharpBoot.DryIoc` | DryIoc 后端，同样内嵌 |
+
+配置适配包是**可选**的：只用内存配置或自定义配置源的项目不必引用它；用 `appsettings.json` 的项目加这一个包即可。这与「门面不绑定任何配置库」是同一件事的两面。
 
 规则：
 
@@ -109,6 +112,23 @@ EnableConfigurationBindingGenerator=true
 | `IocModule` / `IIocModule` | — | 代码式注册入口 |
 | `[AliasFor(attr, Annotation = ...)]` | Property / Field | 组合注解的属性别名，把自定义注解的值映射到元注解 |
 
+### 4.2.1 自动配置
+
+自动配置是**独立的一套机制**，不是「带条件的普通配置类」。三处语义不同：
+
+| 注解 | 目标 | 语义 |
+|---|---|---|
+| `[AutoConfiguration]` | Class | 自动配置类，含 `Name`、`Before`、`After`、`Scannable` |
+| `[AutoConfigureBefore(types)]` | Class | 本配置必须在这些类之前注册；也可用 `Names` 按类名声明 |
+| `[AutoConfigureAfter(types)]` | Class | 本配置必须在这些类之后注册 |
+| `[AutoConfigureOrder(int)]` | Class | 自动配置整体的排序权重，优先于 `before`/`after` |
+
+三个约定：
+
+1. **只能经清单注册，不参与组件扫描。** 清单是程序集内嵌资源 `SharpBoot.imports`，每行一个类型全名，`#` 开头为注释。被扫描到时跳过并记 `SB1052`。理由：自动配置条件通常很宽（「没有就补一个」），被误扫会与用户注册产生顺序竞争。
+2. **两阶段注册。** `ScanResult.Components`（用户侧）先注册；`ScanResult.AutoConfigurations` 在用户侧全部完成后再处理。这是 `[ConditionalOnMissingBean]` 能实现「默认实现 + 用户覆盖」的前提。
+3. **排除走配置而非注解。** `ScanOptions.ExcludedAutoConfigurations` / `ExcludedAutoConfigurationNames` 对应 `spring.autoconfigure.exclude`。排序出现环时报 `SB1051` 并退化为稳定顺序，不阻止启动。
+
 ### 4.3 注入
 
 | 注解 | 目标 | 语义 |
@@ -160,6 +180,18 @@ EnableConfigurationBindingGenerator=true
 Web 相关条件（`OnWebApplication`、`OnWarDeployment`、`OnResource`、`OnJava`）**暂不实现**，
 等 `SharpBoot.Web` 存在后再补，否则只能写无法验证的判定逻辑。
 
+### 4.8 条件求值时机
+
+条件**不是**统一时机求值，分三类：
+
+| 场景 | 时机 | 原因 |
+|---|---|---|
+| 用户侧组件与 `[Bean]` 方法 | 注册阶段按顺序即时求值 | `OnBean` 只看到此前注册，符合 Spring |
+| `[AutoConfiguration]` 类级条件 | 用户侧全部完成之后 | 保证自动配置能看到用户的全部定义 |
+| `[AutoConfiguration]` 内 `[Bean]` 条件 | 同上，逐条按声明顺序 | `OnMissingBean` 实现「默认实现 + 用户覆盖」 |
+
+因此 `[ConditionalOnMissingBean]` 用在普通 `[Bean]` 方法上有顺序陷阱：若目标 Bean 在之后才注册，判断会误判。用在自动配置里则由两阶段保证正确。
+
 ### 4.7 AOP
 
 | 注解 | 目标 | 语义 |
@@ -169,8 +201,26 @@ Web 相关条件（`OnWebApplication`、`OnWarDeployment`、`OnResource`、`OnJa
 | `[Before]` / `[Around]` / `[After]` / `[AfterReturning]` / `[AfterThrowing]` | Method | 通知方法 |
 | `[IgnoreAop]` | Class / Method | 排除切面，保留以兼容原库用法 |
 
-## 5. 解析与生命周期语义
+### 4.9 装配日志与报告
 
+两套互补设施，都在 `ScanOptions` 上开启：
+
+| 设施 | 开关 | 用途 |
+|---|---|---|
+| `ISharpBootLogger` | `ScanOptions.Logger` | 流式日志，不保留历史，无额外内存开销 |
+| `RegistrationReport` | `ScanOptions.CollectReport = true` | 完整决策快照，可 `ToText()` 输出 |
+
+日志级别分工：
+
+- `Information`：扫描开始参数、扫描完成摘要（程序集/组件/自动配置/跳过数量与耗时）。
+- `Debug`：每个程序集的类型与组件计数、每个组件的注册顺序与服务键与生命周期与注入点数量、每个被跳过类型的原因、自动配置排序结果。
+- `Trace`：每个注入点的目标与方式（按类型/按名/配置文本/可选）、`[Autowired]` 方法、生命周期回调、`@Bean` 产出细节。
+
+`ISharpBootLogger` 只定义 `IsEnabled` + `Log` 两个成员，接入 `Microsoft.Extensions.Logging` 只需三行适配器。**调用方必须先查 `IsEnabled` 再拼接消息**——扫描期遍历大量类型，无条件拼接会让「关掉日志」变成纯浪费。
+
+报告与诊断的分工：`SharpBootDiagnostic` 只记「有问题的」事件；`RegistrationReport` 记录「全部决策」，包括正常注册项与被跳过项及原因。报告默认关闭，因为它要为每条决策保留类型引用与文本。
+
+## 5. 解析与生命周期语义
 ### 5.1 默认生命周期是 Singleton
 
 这是与 `Autofac.Annotation` 最重要的差异——它默认 transient，我们默认 singleton（对齐 Spring）。全局默认可用配置改写，单点用 `[Scope]` 覆盖。
@@ -211,7 +261,44 @@ Web 相关条件（`OnWebApplication`、`OnWarDeployment`、`OnResource`、`OnJa
 
 ### 6.1 配置源
 
-基于 `Microsoft.Extensions.Configuration`，`[PropertySource]` 支持文件路径、内嵌资源、自定义 `IConfigurationProvider`、默认源（`appsettings.json`）。多个源按 `Order` 升序叠加，后者覆盖前者。
+框架**不依赖任何配置库**。公开 API 只用自定义的 `IConfigurationView`（两个成员：`GetValue` + `GetChildKeys`），
+`Microsoft.Extensions.Configuration` 通过可选包 `Sevencat.SharpBoot.Configuration.Microsoft` 适配进来。
+
+`[PropertySource]` 的加载是**可插拔**的：门面只维护「标识 → 加载委托」的注册表（`PropertySourceResolver.AddProvider`），
+不自己读文件。文件、内嵌资源、第三方配置系统各自由适配包注册进来；未命中特定标识时回退到 `*` 默认处理器。
+
+`Order` 为 `int?`：不填时按声明顺序排列（后声明者覆盖先声明者），填了则按值升序叠加。
+来源不可用时按 `Optional` 决定是报错还是跳过。
+
+### 6.1.1 强类型绑定
+
+`ConfigurationBinder.Bind(view, prefix, type)` 把配置绑定到强类型对象：
+
+- 属性名与键按 `:` 分段匹配，大小写不敏感，`storage.retry-count` 与 `Storage:RetryCount` 等价。
+- 嵌套对象递归绑定；集合支持「逗号分隔标量」与「按下标组织的子节点」两种写法。
+- 缺失的属性保留类型默认值，不报错（宽松绑定）。
+- 标了 `[ConstructorBinding]` 时走构造器绑定，参数名对应配置键。
+- **有任何转换失败即整体失败**，不返回「半绑定」实例——错值应该在启动期炸掉，而不是让应用带着默认值静默运行。
+- `ignoreUnknownFields = false` 时把配置中存在但目标类型没有对应成员的键报出来。
+
+**编排方式**：标了 `[ConfigurationProperties]` 的类由激活器直接绑定构造，不走构造器注入路径。
+`EnableConfigurationProperties` 显式列出的类型即使不在扫描范围内也会被补成绑定组件；
+未标 `[ConfigurationProperties]` 的被忽略并告警（`SB1042`）。
+
+`ValidateOnStart = false` 时绑定失败只记警告并返回成员为默认值的空实例——这是唯一允许「带着坏配置启动」的开关，默认关闭。
+
+### 6.1.2 环境变量
+
+`[Value]` 的 `EnvironmentVariableMode` 三态由 `EnvironmentConfigurationView.Wrap` 实现，
+本质是「把环境变量层插到叠加链的最低端或最高端」：
+
+| 模式 | 叠加位置 |
+|---|---|
+| `Never` | 不插入 |
+| `Fallback` | 链首（优先级最低） |
+| `Override` | 链尾（优先级最高） |
+
+环境变量名支持原名直查与标准转换（`app.name` → `APP_NAME`）两种写法。
 
 ### 6.2 占位符 `${...}`
 

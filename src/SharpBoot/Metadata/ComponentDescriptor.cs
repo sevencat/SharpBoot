@@ -103,6 +103,12 @@ public sealed class ComponentDescriptor
     /// <summary>配置属性绑定的前缀；非绑定产出时为 <see langword="null"/>。</summary>
     public string? ConfigurationPrefix { get; init; }
 
+    /// <summary>配置绑定失败时是否中止启动，来自 <c>[ConfigurationProperties]</c> 的声明，默认 <see langword="true"/>。</summary>
+    public bool ConfigurationValidateOnStart { get; init; } = true;
+
+    /// <summary>配置绑定是否忽略未知键，来自 <c>[ConfigurationProperties]</c> 的声明，默认 <see langword="true"/>。</summary>
+    public bool ConfigurationIgnoreUnknownFields { get; init; } = true;
+
     /// <summary>类型上声明的配置源。</summary>
     public IReadOnlyList<PropertySourceAttribute> PropertySources { get; init; } = [];
 

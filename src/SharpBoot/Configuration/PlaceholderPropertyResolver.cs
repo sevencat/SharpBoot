@@ -1,14 +1,11 @@
-using System.Collections;
-using System.ComponentModel;
-using System.Globalization;
 using System.Text;
-using Microsoft.Extensions.Configuration;
 using SharpBoot.Abstractions;
+using SharpBoot.Attributes;
 
 namespace SharpBoot.Configuration;
 
 /// <summary>
-/// 基于 <see cref="IConfiguration"/> 的配置值解析器，实现 <c>${key}</c> 与 <c>${key:default}</c>。
+/// 基于 <see cref="IConfigurationView"/> 的配置值解析器，实现 <c>${key}</c> 与 <c>${key:default}</c>。
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,19 +17,32 @@ namespace SharpBoot.Configuration;
 /// 整串只含一个占位符时返回强类型值，与文本混排时按字符串拼接。
 /// </para>
 /// </remarks>
-public sealed class PlaceholderPropertyResolver : IPropertyResolver
+public sealed class PlaceholderPropertyResolver : IConfigurationValueResolver
 {
-    private readonly IConfiguration _configuration;
+    private readonly IConfigurationView _configuration;
+    private readonly IConfigurationView _withFallback;
+    private readonly IConfigurationView _withOverride;
     private readonly IReadOnlyList<string> _activeProfiles;
 
     /// <summary>创建实例。</summary>
     /// <param name="configuration">配置视图。</param>
     /// <param name="activeProfiles">已激活的 profile，用于 <c>${spring.profiles.active}</c> 之类的键。</param>
-    public PlaceholderPropertyResolver(IConfiguration configuration, IReadOnlyList<string>? activeProfiles = null)
+    /// <param name="environment">
+    /// 环境变量层；为 <see langword="null"/> 时使用真实环境变量。
+    /// 三种模式（Never/Fallback/Override）按 <c>[Value]</c> 上的声明各取所需。
+    /// </param>
+    public PlaceholderPropertyResolver(
+        IConfigurationView configuration,
+        IReadOnlyList<string>? activeProfiles = null,
+        EnvironmentConfigurationView? environment = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         _configuration = configuration;
         _activeProfiles = activeProfiles ?? [];
+
+        var env = environment ?? new EnvironmentConfigurationView();
+        _withFallback = EnvironmentConfigurationView.Wrap(configuration, EnvironmentVariableMode.Fallback, env);
+        _withOverride = EnvironmentConfigurationView.Wrap(configuration, EnvironmentVariableMode.Override, env);
     }
 
     /// <summary>占位符前缀。</summary>
@@ -40,6 +50,9 @@ public sealed class PlaceholderPropertyResolver : IPropertyResolver
 
     /// <summary>占位符后缀。</summary>
     public const string PlaceholderSuffix = "}";
+
+    /// <summary>使用的配置视图。</summary>
+    public IConfigurationView Configuration => _configuration;
 
     /// <inheritdoc />
     public object? Resolve(string text, Type targetType, string memberDescription)
@@ -54,7 +67,7 @@ public sealed class PlaceholderPropertyResolver : IPropertyResolver
                 $"{memberDescription} 无法解析配置 '{text}'：配置源中不存在对应键。");
         }
 
-        return ConvertValue(resolved, targetType, memberDescription, text);
+        return ConfigurationValueConverter.Convert(resolved, targetType, memberDescription, text);
     }
 
     /// <inheritdoc />
@@ -73,6 +86,64 @@ public sealed class PlaceholderPropertyResolver : IPropertyResolver
     }
 
     /// <summary>
+    /// 带环境变量模式解析配置文本。
+    /// </summary>
+    /// <param name="text">配置文本。</param>
+    /// <param name="targetType">目标类型。</param>
+    /// <param name="memberDescription">用于错误定位的成员描述。</param>
+    /// <param name="mode">环境变量模式。</param>
+    /// <param name="defaultValue">解析失败时使用的缺省值；为 <see langword="null"/> 表示无缺省值。</param>
+    /// <param name="ignoreUnresolvable">解析失败时是否静默返回 <see langword="null"/>。</param>
+    /// <returns>解析结果。</returns>
+    /// <exception cref="InjectionException">无法解析且未声明忽略。</exception>
+    /// <remarks>
+    /// 这是 <c>[Value]</c> 注入的实际入口：缺省值优先级为「配置值 &gt; 环境变量（按模式） &gt; DefaultValue &gt; 抛异常或 null」。
+    /// </remarks>
+    public object? Resolve(
+        string text,
+        Type targetType,
+        string memberDescription,
+        EnvironmentVariableMode mode,
+        object? defaultValue = null,
+        bool ignoreUnresolvable = false)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(targetType);
+
+        var view = mode switch
+        {
+            EnvironmentVariableMode.Never => _configuration,
+            EnvironmentVariableMode.Override => _withOverride,
+            _ => _withFallback,
+        };
+
+        var resolved = ResolveText(text, view, memberDescription, []);
+        if (resolved is null)
+        {
+            if (defaultValue is not null)
+            {
+                return defaultValue is IConvertible || defaultValue.GetType() == targetType
+                    ? defaultValue
+                    : ConfigurationValueConverter.Convert(
+                        Convert.ToString(defaultValue, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
+                        targetType,
+                        memberDescription);
+            }
+
+            if (!ignoreUnresolvable)
+            {
+                throw new InjectionException(
+                    $"{memberDescription} 无法解析配置 '{text}'：配置源与环境中都不存在对应键。"
+                    + "请在 [Value] 上设置 DefaultValue，或添加 IgnoreUnresolvablePlaceholders = true。");
+            }
+
+            return null;
+        }
+
+        return ConfigurationValueConverter.Convert(resolved, targetType, memberDescription, text);
+    }
+
+    /// <summary>
     /// 递归替换文本中的所有占位符。
     /// </summary>
     /// <param name="text">原始文本。</param>
@@ -80,6 +151,13 @@ public sealed class PlaceholderPropertyResolver : IPropertyResolver
     /// <param name="visited">已访问的键，用于循环检测。</param>
     /// <returns>替换后的文本；存在无法解析的占位符时返回 <see langword="null"/>。</returns>
     internal string? ResolveText(string text, string memberDescription, HashSet<string> visited)
+        => ResolveText(text, _configuration, memberDescription, visited);
+
+    private string? ResolveText(
+        string text,
+        IConfigurationView view,
+        string memberDescription,
+        HashSet<string> visited)
     {
         var cursor = 0;
         var builder = new StringBuilder(text.Length);
@@ -104,7 +182,7 @@ public sealed class PlaceholderPropertyResolver : IPropertyResolver
 
             var inner = text[(start + PlaceholderPrefix.Length)..end];
             var (key, fallback) = SplitKeyAndDefault(inner);
-            var value = Lookup(key, memberDescription, visited);
+            var value = Lookup(key, view, memberDescription, visited);
 
             if (value is null)
             {
@@ -135,7 +213,11 @@ public sealed class PlaceholderPropertyResolver : IPropertyResolver
             : (inner[..separator], inner[(separator + 1)..]);
     }
 
-    private string? Lookup(string key, string memberDescription, HashSet<string> visited)
+    private string? Lookup(
+        string key,
+        IConfigurationView view,
+        string memberDescription,
+        HashSet<string> visited)
     {
         if (!visited.Add(key))
         {
@@ -143,8 +225,8 @@ public sealed class PlaceholderPropertyResolver : IPropertyResolver
                 $"{memberDescription} 的配置出现循环引用：{string.Join(" -> ", visited)} -> {key}。");
         }
 
-        var value = _configuration.GetSection(key).Value;
-        if (value is null && key == "spring.profiles.active")
+        var value = view.GetValue(key);
+        if (value is null && key is "spring.profiles.active" or "spring:profiles:active")
         {
             value = string.Join(',', _activeProfiles);
         }
@@ -156,140 +238,10 @@ public sealed class PlaceholderPropertyResolver : IPropertyResolver
         }
 
         var nested = value.Contains(PlaceholderPrefix, StringComparison.Ordinal)
-            ? ResolveText(value, memberDescription, visited)
+            ? ResolveText(value, view, memberDescription, visited)
             : value;
 
         visited.Remove(key);
         return nested;
-    }
-
-    /// <summary>
-    /// 把文本转换为目标类型，支持基元、枚举、可空、数组、集合与 <see cref="TypeConverter"/> 兜底。
-    /// </summary>
-    /// <param name="text">已替换占位符的文本。</param>
-    /// <param name="targetType">目标类型。</param>
-    /// <param name="memberDescription">用于错误定位的成员描述。</param>
-    /// <param name="original">原始配置文本。</param>
-    /// <returns>转换后的值。</returns>
-    public static object? ConvertValue(string text, Type targetType, string memberDescription, string original)
-    {
-        var underlying = Nullable.GetUnderlyingType(targetType) ?? targetType;
-
-        if (underlying == typeof(string))
-        {
-            return text;
-        }
-
-        if (string.IsNullOrEmpty(text))
-        {
-            if (underlying.IsValueType && Nullable.GetUnderlyingType(targetType) is null)
-            {
-                throw new InjectionException(
-                    $"{memberDescription} 的配置 '{original}' 为空，无法转换为 {targetType.Name}。");
-            }
-
-            return null;
-        }
-
-        try
-        {
-            if (underlying == typeof(bool))
-            {
-                return bool.Parse(text);
-            }
-
-            if (underlying == typeof(char) && text.Length == 1)
-            {
-                return text[0];
-            }
-
-            if (underlying.IsEnum)
-            {
-                return Enum.Parse(underlying, text, ignoreCase: true);
-            }
-
-            if (underlying == typeof(TimeSpan))
-            {
-                return TimeSpan.Parse(text, CultureInfo.InvariantCulture);
-            }
-
-            if (underlying == typeof(DateTime))
-            {
-                return DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-            }
-
-            if (underlying == typeof(DateTimeOffset))
-            {
-                return DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-            }
-
-            if (underlying == typeof(Guid))
-            {
-                return Guid.Parse(text);
-            }
-
-            if (underlying.IsPrimitive || underlying == typeof(decimal))
-            {
-                return Convert.ChangeType(text, underlying, CultureInfo.InvariantCulture);
-            }
-
-            if (underlying.IsArray || (underlying.IsGenericType
-                && underlying.GetGenericTypeDefinition() == typeof(List<>)))
-            {
-                return ConvertCollection(text, underlying, memberDescription, original);
-            }
-
-            var converter = TypeDescriptor.GetConverter(underlying);
-            if (converter.CanConvertFrom(typeof(string)))
-            {
-                return converter.ConvertFromInvariantString(text);
-            }
-        }
-        catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException
-            or ArgumentException)
-        {
-            throw new InjectionException(
-                $"{memberDescription} 的配置 '{original}' 无法转换为 {targetType.Name}：{ex.Message}", ex);
-        }
-
-        throw new InjectionException(
-            $"{memberDescription} 的目标类型 {targetType.Name} 不支持从字符串转换（配置 '{original}'）。");
-    }
-
-    /// <summary>
-    /// 转换数组或 <see cref="List{T}"/>，按逗号拆分后逐项转换。
-    /// </summary>
-    /// <param name="text">已替换占位符的文本。</param>
-    /// <param name="underlying">目标类型（数组或 <see cref="List{T}"/>）。</param>
-    /// <param name="memberDescription">用于错误定位的成员描述。</param>
-    /// <param name="original">原始配置文本。</param>
-    /// <returns>转换后的集合。</returns>
-    private static object? ConvertCollection(string text, Type underlying, string memberDescription, string original)
-    {
-        var elementType = underlying.IsArray
-            ? underlying.GetElementType()!
-            : underlying.GetGenericArguments()[0];
-
-        var parts = text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-
-        if (underlying.IsArray)
-        {
-            var array = Array.CreateInstance(elementType, parts.Length);
-            for (var i = 0; i < parts.Length; i++)
-            {
-                array.SetValue(ConvertValue(parts[i], elementType, memberDescription, original), i);
-            }
-
-            return array;
-        }
-
-        var listType = typeof(List<>).MakeGenericType(elementType);
-        var list = (IList)Activator.CreateInstance(listType)!;
-        foreach (var part in parts)
-        {
-            list.Add(ConvertValue(part, elementType, memberDescription, original));
-        }
-
-        return list;
     }
 }

@@ -1,0 +1,11 @@
+# 测试用自动配置清单。
+# 顺序刻意打乱，用于验证 before/after 与 AutoConfigureOrder 的排序。
+
+SharpBoot.Tests.AutoConfiguration.Samples.LateAutoConfiguration
+SharpBoot.Tests.AutoConfiguration.Samples.CycleAAutoConfiguration
+SharpBoot.Tests.AutoConfiguration.Samples.CoreAutoConfiguration
+SharpBoot.Tests.AutoConfiguration.Samples.NotAnAutoConfiguration
+SharpBoot.Tests.AutoConfiguration.Samples.HighestPriorityAutoConfiguration
+SharpBoot.Tests.AutoConfiguration.Samples.EarlyAutoConfiguration
+SharpBoot.Tests.AutoConfiguration.Samples.CycleBAutoConfiguration
+SharpBoot.Tests.AutoConfiguration.Samples.DoesNotExist

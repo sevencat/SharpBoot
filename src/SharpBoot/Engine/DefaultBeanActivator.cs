@@ -24,15 +24,37 @@ public sealed class DefaultBeanActivator : IBeanActivator
     private static readonly AsyncLocal<ActivationState?> State = new();
 
     private readonly IPropertyResolver _propertyResolver;
+    private readonly IConfigurationView? _configuration;
     private readonly ISharpBootDiagnostics? _diagnostics;
 
     /// <summary>创建实例。</summary>
     /// <param name="propertyResolver">配置值解析器。</param>
     /// <param name="diagnostics">可选诊断输出。</param>
+    /// <remarks>
+    /// 配置视图从 <see cref="Configuration.PlaceholderPropertyResolver.Configuration"/> 自动取得；
+    /// 使用自定义 <see cref="IPropertyResolver"/> 且需要 <c>[ConfigurationProperties]</c> 绑定时，
+    /// 请用带 <see cref="IConfigurationView"/> 的重载。
+    /// </remarks>
     public DefaultBeanActivator(IPropertyResolver propertyResolver, ISharpBootDiagnostics? diagnostics = null)
+        : this(
+            propertyResolver,
+            (propertyResolver as Configuration.PlaceholderPropertyResolver)?.Configuration,
+            diagnostics)
+    {
+    }
+
+    /// <summary>创建实例。</summary>
+    /// <param name="propertyResolver">配置值解析器。</param>
+    /// <param name="configuration">配置视图，供 <c>[ConfigurationProperties]</c> 绑定使用。</param>
+    /// <param name="diagnostics">可选诊断输出。</param>
+    public DefaultBeanActivator(
+        IPropertyResolver propertyResolver,
+        IConfigurationView? configuration,
+        ISharpBootDiagnostics? diagnostics)
     {
         ArgumentNullException.ThrowIfNull(propertyResolver);
         _propertyResolver = propertyResolver;
+        _configuration = configuration;
         _diagnostics = diagnostics;
     }
 
@@ -82,6 +104,12 @@ public sealed class DefaultBeanActivator : IBeanActivator
 
     private object CreateInstance(ComponentDescriptor descriptor, IActivationContext context)
     {
+        // 配置绑定类不走构造器 / 工厂路径：实例的每个成员都来自配置。
+        if (descriptor.ConfigurationPrefix is not null)
+        {
+            return BindConfiguration(descriptor);
+        }
+
         if (descriptor.FactoryMethod is not null)
         {
             return InvokeFactoryMethod(descriptor, context);
@@ -112,6 +140,56 @@ public sealed class DefaultBeanActivator : IBeanActivator
                 $"创建 {descriptor.ImplementationType.FullName} 时构造器抛出异常：{ex.InnerException.Message}",
                 ex.InnerException);
         }
+    }
+
+    /// <summary>
+    /// 按 <c>[ConfigurationProperties]</c> 声明把配置绑定成实例。
+    /// </summary>
+    /// <param name="descriptor">组件描述。</param>
+    /// <returns>绑定得到的实例。</returns>
+    /// <exception cref="InjectionException">绑定失败且声明了 ValidateOnStart。</exception>
+    private object BindConfiguration(ComponentDescriptor descriptor)
+    {
+        var prefix = descriptor.ConfigurationPrefix!;
+        var type = descriptor.ImplementationType;
+
+        if (_configuration is null)
+        {
+            throw new ActivationException(
+                $"{type.Name} 标注了 [ConfigurationProperties(\"{prefix}\")]，但激活器没有配置视图；"
+                + "请在构造 DefaultBeanActivator 时传入 IConfigurationView。");
+        }
+
+        var result = Configuration.ConfigurationBinder.Bind(
+            _configuration,
+            prefix,
+            type,
+            descriptor.ConfigurationIgnoreUnknownFields);
+
+        if (result.Value is not null)
+        {
+            return result.Value;
+        }
+
+        var message = result.Error ?? $"{type.Name} 配置绑定失败。";
+        _diagnostics?.Write(new SharpBootDiagnostic
+        {
+            Level = descriptor.ConfigurationValidateOnStart
+                ? SharpBootDiagnosticLevel.Error
+                : SharpBootDiagnosticLevel.Warning,
+            Code = DiagnosticCodes.ConfigurationBindingFailed,
+            Message = message,
+            Source = type,
+        });
+
+        if (descriptor.ConfigurationValidateOnStart)
+        {
+            throw new InjectionException(message);
+        }
+
+        // 不校验时仍然创建空实例：成员保留默认值，应用继续启动。
+        return Activator.CreateInstance(type)
+            ?? throw new InjectionException($"{message}（且无法创建空实例）");
     }
 
     private object InvokeFactoryMethod(ComponentDescriptor descriptor, IActivationContext context)
@@ -269,6 +347,21 @@ public sealed class DefaultBeanActivator : IBeanActivator
     {
         try
         {
+            // 解析器支持完整语义时（环境变量模式、缺省值、忽略失败）按 [Value] 的声明转交，
+            // 否则退化为最基础的占位符替换。
+            if (_propertyResolver is IConfigurationValueResolver rich)
+            {
+                var resolved = rich.Resolve(
+                    point.ValueText!,
+                    point.TargetType,
+                    point.DisplayName,
+                    point.EnvironmentVariableMode,
+                    point.ValueDefault,
+                    point.IgnoreUnresolvablePlaceholders);
+
+                return resolved ?? DefaultFor(point.TargetType);
+            }
+
             var value = _propertyResolver.Resolve(point.ValueText!, point.TargetType, point.DisplayName);
             return value ?? point.ValueDefault ?? DefaultFor(point.TargetType);
         }

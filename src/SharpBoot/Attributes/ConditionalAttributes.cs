@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Configuration;
 using SharpBoot.Abstractions;
 
 namespace SharpBoot.Attributes;
@@ -12,7 +11,7 @@ public interface IConditionContext
     IBeanRegistry Registry { get; }
 
     /// <summary>当前的配置视图。</summary>
-    IConfiguration Configuration { get; }
+    IConfigurationView Configuration { get; }
 
     /// <summary>已激活的 profile 名称。</summary>
     IReadOnlyCollection<string> ActiveProfiles { get; }
@@ -227,12 +226,15 @@ public sealed class ConditionalOnPropertyAttribute : ConditionalAttribute
     public override bool Matches(IConditionContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var section = context.Configuration.GetSection(Name);
-        var actual = section.Value;
+
+        var actual = context.Configuration.GetValue(Name);
 
         if (actual is null)
         {
-            return MatchIfMissing;
+            // 只有子节点的分组节点也算「存在」，此时按「无值」处理。
+            return context.Configuration.GetChildKeys(Name).Count > 0
+                ? HavingValue is null
+                : MatchIfMissing;
         }
 
         if (HavingValue is null)

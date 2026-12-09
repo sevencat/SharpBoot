@@ -4,9 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <!-- 测试工程不产出公开 API，关闭文档与 AOT 分析器以免噪音 -->
+    <!-- 测试工程不产出公开 API，关闭文档以免噪音 -->
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <IsAotCompatible>false</IsAotCompatible>
   </PropertyGroup>
 
   <ItemGroup>
@@ -23,6 +22,14 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\SharpBoot\SharpBoot.csproj" />
     <ProjectReference Include="..\..\src\SharpBoot.Autofac\SharpBoot.Autofac.csproj" />
+    <ProjectReference Include="..\..\src\SharpBoot.Configuration.Microsoft\SharpBoot.Configuration.Microsoft.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 自动配置清单：验证 SharpBoot.imports 的读取与排序 -->
+    <EmbeddedResource Include="SharpBoot.imports" LogicalName="SharpBoot.imports" />
+    <!-- 内嵌 JSON 配置：验证 embedded: 来源加载 -->
+    <EmbeddedResource Include="embedded-config.json" LogicalName="embedded-config.json" />
   </ItemGroup>
 
   <ItemGroup>

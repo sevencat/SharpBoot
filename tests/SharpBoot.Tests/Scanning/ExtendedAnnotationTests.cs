@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Configuration;
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
 using SharpBoot.Configuration;
@@ -138,12 +137,12 @@ public sealed class ExtendedAnnotationTests
         public SingleCandidateContext(IBeanRegistry registry)
         {
             Registry = registry;
-            Configuration = new ConfigurationBuilder().Build();
+            Configuration = InMemoryConfigurationView.Empty;
         }
 
         public IBeanRegistry Registry { get; }
 
-        public IConfiguration Configuration { get; }
+        public IConfigurationView Configuration { get; }
 
         public IReadOnlyCollection<string> ActiveProfiles { get; } = [];
 
@@ -161,8 +160,7 @@ public sealed class PlaceholderPropertyResolverTests
     private static PlaceholderPropertyResolver CreateResolver(params (string Key, string? Value)[] pairs)
     {
         var values = pairs.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
-        return new PlaceholderPropertyResolver(configuration);
+        return new PlaceholderPropertyResolver(new InMemoryConfigurationView(values));
     }
 
     [Fact]

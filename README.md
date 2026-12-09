@@ -14,14 +14,16 @@ Spring Boot 风格的 .NET IoC 注解框架。目标是把 Spring 的那套注�
 
 | 包 | 说明 |
 |---|---|
-| `Sevencat.SharpBoot` | 门面兼引擎：注解、容器无关 SPI、SpEL 表达式引擎、装配编排 |
+| `Sevencat.SharpBoot` | 门面兼引擎：注解、容器无关 SPI、SpEL 表达式引擎、装配编排（**零 NuGet 依赖**） |
 | `Sevencat.SharpBoot.Autofac` | Autofac 后端，`Autofac.dll` 以 ILRepack 内部化内嵌 |
+| `Sevencat.SharpBoot.Configuration.Microsoft` | 可选：把 `IConfiguration` 适配成 SharpBoot 的 `IConfigurationView` |
 
 ```bash
 dotnet add package Sevencat.SharpBoot.Autofac
+dotnet add package Sevencat.SharpBoot.Configuration.Microsoft   # 需要读 appsettings.json 时
 ```
 
-写类库或插件时只引用 `Sevencat.SharpBoot`，不会带入任何容器实现。
+写类库或插件时只引用 `Sevencat.SharpBoot`，不会带入任何容器实现或配置库。
 
 ## 关键设计决定
 
@@ -33,6 +35,7 @@ dotnet add package Sevencat.SharpBoot.Autofac
 - **目标框架 `net8.0` + `net10.0`**，共用代码锁 C# 12。
 - **不支持循环依赖**，属性环与构造器环都直接报错，用 `[Lazy]` 或 `ObjectFactory<T>` 打破。
 - **不支持 NativeAOT / 裁剪**：扫描与反射装配跟裁剪本质对立，需要 AOT 请用别的 DI 方案。
+- **不依赖任何配置库**：公开 API 用 `IConfigurationView`，`Microsoft.Extensions.Configuration` 走可选适配包。
 
 ## 构建
 

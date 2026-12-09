@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Configuration;
 using SharpBoot.Abstractions;
 using SharpBoot.Autofac;
 using SharpBoot.Configuration;
@@ -24,14 +23,15 @@ public sealed class DefaultBeanActivatorTests
             NamespacePrefixes = [SampleNamespace],
         });
 
-        Assert.DoesNotContain(scan.Diagnostics, d => d.Level == SharpBootDiagnosticLevel.Error);
+        Assert.DoesNotContain(
+            scan.Diagnostics,
+            d => d.Level == SharpBootDiagnosticLevel.Error
+                && d.Source?.Namespace?.StartsWith(SampleNamespace, StringComparison.Ordinal) == true);
 
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                ["app.name"] = "booking",
-            })
-            .Build();
+        var configuration = new InMemoryConfigurationView(new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["app.name"] = "booking",
+        });
 
         var activator = new DefaultBeanActivator(new PlaceholderPropertyResolver(configuration));
         var backend = new AutofacContainerBackend(activator);

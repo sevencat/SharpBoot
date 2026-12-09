@@ -23,6 +23,8 @@ public static class ComponentScanner
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var logger = options.Logger;
         var diagnostics = new List<SharpBootDiagnostic>();
         var (assemblies, namespacePrefixes) = ResolveScope(options);
         var builder = new DescriptorBuilder(options, diagnostics);
@@ -31,13 +33,45 @@ public static class ComponentScanner
         var configurationPropertyTypes = new List<Type>();
         var configurationPropertyNamespaces = new List<string>();
         var registrars = new List<PendingRegistrar>();
+        var skipped = new List<RegistrationEntry>();
+        var assemblyInfos = new List<ScannedAssemblyInfo>();
+
+        LogScanStart(logger, assemblies, namespacePrefixes, options.ActiveProfiles);
 
         foreach (var assembly in assemblies)
         {
+            var typeCount = 0;
+            var componentCount = 0;
+            var assemblyAutoConfigurations = 0;
+
             foreach (var type in SafeGetTypes(assembly, diagnostics))
             {
+                typeCount++;
+
                 if (!IsCandidate(type, namespacePrefixes))
                 {
+                    if (logger.IsEnabled(SharpBootLogLevel.Trace))
+                    {
+                        logger.Log(SharpBootLogLevel.Trace, $"跳过 {type.FullName}：不满足类型或命名空间条件。");
+                    }
+
+                    continue;
+                }
+
+                // 自动配置只能经 SharpBoot.imports 注册；被扫描到就跳过，避免顺序竞争。
+                var autoConfiguration = type.GetCustomAttribute<AutoConfigurationAttribute>(inherit: false);
+                if (autoConfiguration is not null && !autoConfiguration.Scannable)
+                {
+                    diagnostics.Add(new SharpBootDiagnostic
+                    {
+                        Level = SharpBootDiagnosticLevel.Information,
+                        Code = DiagnosticCodes.AutoConfigurationScanned,
+                        Message = $"{type.Name} 标注了 [AutoConfiguration]，已跳过扫描；"
+                            + "自动配置只能通过 SharpBoot.imports 清单注册。",
+                        Source = type,
+                    });
+                    AddSkipped(skipped, type, "标注 [AutoConfiguration]，只能经清单注册");
+                    logger.Log(SharpBootLogLevel.Debug, $"跳过 {type.Name}：自动配置只能经清单注册。");
                     continue;
                 }
 
@@ -50,9 +84,10 @@ public static class ComponentScanner
                 var isAspect = type.GetCustomAttribute<AspectAttribute>(inherit: true) is not null;
                 var imports = type.GetCustomAttributes<ImportAttribute>(inherit: true).ToArray();
                 var bindable = type.GetCustomAttribute<ConfigurationPropertiesAttribute>(inherit: true);
-                var isConfiguration = type.GetCustomAttribute<ConfigurationAttribute>(inherit: true) is not null;
+                var isConfiguration = type.GetCustomAttribute<ConfigurationAttribute>(inherit: true) is not null
+                    || autoConfiguration is not null;
 
-                if (component is null && !isAspect && imports.Length == 0 && bindable is null)
+                if (component is null && !isAspect && imports.Length == 0 && bindable is null && autoConfiguration is null)
                 {
                     continue;
                 }
@@ -66,9 +101,12 @@ public static class ComponentScanner
                         Message = $"{type.Name} 未命中 active profile，已跳过。",
                         Source = type,
                     });
+                    AddSkipped(skipped, type, "未命中 active profile");
+                    logger.Log(SharpBootLogLevel.Debug, $"跳过 {type.Name}：未命中 active profile。");
                     continue;
                 }
 
+                componentCount++;
                 var effective = component ?? new ComponentAttribute();
                 if (bindable is not null)
                 {
@@ -76,7 +114,7 @@ public static class ComponentScanner
                         type,
                         effective,
                         RegistrationSource.ConfigurationProperties,
-                        bindable.Prefix));
+                        bindable));
                 }
                 else
                 {
@@ -85,11 +123,25 @@ public static class ComponentScanner
 
                 if (isConfiguration)
                 {
-                    AppendBeanMethods(type, builder, descriptors);
+                    if (autoConfiguration is not null)
+                    {
+                        assemblyAutoConfigurations++;
+                    }
+
+                    AppendBeanMethods(type, builder, descriptors, logger);
                 }
 
-                AppendImports(type, imports, builder, descriptors, visitedImports, diagnostics, registrars);
+                AppendImports(type, imports, builder, descriptors, visitedImports, diagnostics, registrars, logger);
             }
+
+            LogAssemblySummary(logger, assembly, typeCount, componentCount);
+            assemblyInfos.Add(new ScannedAssemblyInfo
+            {
+                Name = assembly.GetName().Name ?? "<unknown>",
+                TypeCount = typeCount,
+                ComponentCount = componentCount,
+                AutoConfigurationCount = assemblyAutoConfigurations,
+            });
         }
 
         var ordered = descriptors
@@ -100,21 +152,157 @@ public static class ComponentScanner
 
         ReportDuplicateBeanNames(ordered, diagnostics);
 
+        var autoConfigurations = AutoConfigurationSorter.Sort(
+            CollectAutoConfigurations(assemblies, options, diagnostics, logger),
+            diagnostics);
+
+        if (logger.IsEnabled(SharpBootLogLevel.Debug))
+        {
+            LogRegistrationOrder(logger, ordered);
+            foreach (var autoConfiguration in autoConfigurations)
+            {
+                logger.Log(SharpBootLogLevel.Debug, $"自动配置（按序）：{autoConfiguration.FullName}");
+            }
+        }
+
+        timer.Stop();
+        var report = options.CollectReport
+            ? BuildReport(options, ordered, skipped, autoConfigurations, assemblyInfos, diagnostics, timer.Elapsed)
+            : null;
+
+        if (report is not null)
+        {
+            logger.Log(SharpBootLogLevel.Information, report.ToString());
+            if (logger.IsEnabled(SharpBootLogLevel.Trace))
+            {
+                logger.Log(SharpBootLogLevel.Trace, report.ToText());
+            }
+        }
+        else
+        {
+            logger.Log(
+                SharpBootLogLevel.Information,
+                $"扫描完成：程序集 {assemblies.Count} 个，注册 {ordered.Count} 个组件，"
+                + $"自动配置 {autoConfigurations.Count} 个，跳过 {skipped.Count} 个，"
+                + $"耗时 {timer.Elapsed.TotalMilliseconds:F1} ms。");
+        }
+
+        // [EnableConfigurationProperties] 显式列出的类型即使不在扫描范围内也要能绑定：
+        // 把它们补成组件描述，行为和扫描到的绑定类一致。
+        foreach (var explicitType in configurationPropertyTypes.Distinct())
+        {
+            if (ordered.Any(d => d.ImplementationType == explicitType
+                && d.ConfigurationPrefix is not null))
+            {
+                continue;
+            }
+
+            var bindable = explicitType.GetCustomAttribute<ConfigurationPropertiesAttribute>(inherit: true);
+            if (bindable is null)
+            {
+                diagnostics.Add(new SharpBootDiagnostic
+                {
+                    Level = SharpBootDiagnosticLevel.Warning,
+                    Code = DiagnosticCodes.ConfigurationBindingFailed,
+                    Message = $"[EnableConfigurationProperties] 列出的 {explicitType.Name} "
+                        + "没有标注 [ConfigurationProperties]，已忽略。",
+                    Source = explicitType,
+                });
+                continue;
+            }
+
+            ordered.Add(builder.BuildClass(
+                explicitType,
+                new ComponentAttribute(),
+                RegistrationSource.ConfigurationProperties,
+                bindable));
+            logger.Log(
+                SharpBootLogLevel.Debug,
+                $"按 [EnableConfigurationProperties] 注册配置绑定 {explicitType.Name}（前缀 {bindable.Prefix}）。");
+        }
+
         return new ScanResult
         {
             Components = ordered,
+            AutoConfigurations = autoConfigurations,
             Diagnostics = diagnostics,
             ConfigurationPropertyTypes = configurationPropertyTypes.Distinct().ToList(),
             ConfigurationPropertyNamespaces = configurationPropertyNamespaces.Distinct().ToList(),
             Registrars = registrars,
+            Report = report,
         };
+    }
+
+    /// <summary>
+    /// 从扫描范围内的程序集读取自动配置清单，去掉被显式排除的类型。
+    /// </summary>
+    private static IReadOnlyList<Type> CollectAutoConfigurations(
+        IReadOnlyList<Assembly> assemblies,
+        ScanOptions options,
+        List<SharpBootDiagnostic> diagnostics,
+        ISharpBootLogger logger)
+    {
+        var result = new List<Type>();
+        var seen = new HashSet<Type>();
+
+        foreach (var assembly in assemblies)
+        {
+            var fromManifest = AutoConfigurationManifest.Read(assembly, diagnostics);
+            if (fromManifest.Count > 0)
+            {
+                logger.Log(
+                    SharpBootLogLevel.Debug,
+                    $"程序集 {assembly.GetName().Name} 的 {AutoConfigurationManifest.ResourceName} "
+                    + $"声明了 {fromManifest.Count} 个自动配置。");
+            }
+
+            foreach (var type in fromManifest)
+            {
+                if (IsExcludedAutoConfiguration(type, options))
+                {
+                    diagnostics.Add(new SharpBootDiagnostic
+                    {
+                        Level = SharpBootDiagnosticLevel.Information,
+                        Code = DiagnosticCodes.ConditionNotMatched,
+                        Message = $"{type.Name} 已在 ExcludedAutoConfigurations 中被排除。",
+                        Source = type,
+                    });
+                    logger.Log(SharpBootLogLevel.Debug, $"排除自动配置 {type.Name}。");
+                    continue;
+                }
+
+                if (seen.Add(type))
+                {
+                    result.Add(type);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static bool IsExcludedAutoConfiguration(Type type, ScanOptions options)
+    {
+        if (options.ExcludedAutoConfigurations.Contains(type))
+        {
+            return true;
+        }
+
+        foreach (var name in options.ExcludedAutoConfigurationNames)
+        {
+            if (name == type.FullName || name == type.Name)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
     /// 解析组件注解：先看直接标注，再看元注解（组合注解）并搬运别名值。
     /// </summary>
-    private static ComponentAttribute? ResolveComponent(Type type)
-    {
+    private static ComponentAttribute? ResolveComponent(Type type)    {
         var direct = type.GetCustomAttribute<ComponentAttribute>(inherit: true);
         if (direct is not null)
         {
@@ -268,7 +456,8 @@ public static class ComponentScanner
     private static void AppendBeanMethods(
         Type configurationType,
         DescriptorBuilder builder,
-        List<ComponentDescriptor> sink)
+        List<ComponentDescriptor> sink,
+        ISharpBootLogger logger)
     {
         const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
         foreach (var method in configurationType.GetMethods(flags))
@@ -282,6 +471,13 @@ public static class ComponentScanner
             if (descriptor is not null)
             {
                 sink.Add(descriptor);
+                if (logger.IsEnabled(SharpBootLogLevel.Trace))
+                {
+                    logger.Log(
+                        SharpBootLogLevel.Trace,
+                        $"{configurationType.Name}.{method.Name} 产出 Bean {descriptor.DisplayName}"
+                        + $"（{descriptor.ImplementationType.Name}, {descriptor.Lifetime}）。");
+                }
             }
         }
     }
@@ -293,7 +489,8 @@ public static class ComponentScanner
         List<ComponentDescriptor> sink,
         HashSet<Type> visited,
         List<SharpBootDiagnostic> diagnostics,
-        List<PendingRegistrar> registrars)
+        List<PendingRegistrar> registrars,
+        ISharpBootLogger logger)
     {
         foreach (var import in imports)
         {
@@ -319,6 +516,9 @@ public static class ComponentScanner
                 {
                     // 注册器需要真实上下文，扫描阶段只登记调用意图，由引擎执行。
                     registrars.Add(new PendingRegistrar(target, importingType));
+                    logger.Log(
+                        SharpBootLogLevel.Debug,
+                        $"{importingType.Name} 导入注册器 {target.Name}，将在注册阶段执行。");
                     continue;
                 }
 
@@ -414,5 +614,168 @@ public static class ComponentScanner
                 });
             }
         }
+    }
+
+    private static void AddSkipped(List<RegistrationEntry> sink, Type type, string reason)
+    {
+        sink.Add(new RegistrationEntry
+        {
+            Type = type,
+            DisplayName = type.Name,
+            Decision = RegistrationDecision.Skipped,
+            Reason = reason,
+        });
+    }
+
+    private static void LogScanStart(
+        ISharpBootLogger logger,
+        IReadOnlyList<Assembly> assemblies,
+        IReadOnlyList<string> namespacePrefixes,
+        IReadOnlyList<string> activeProfiles)
+    {
+        if (!logger.IsEnabled(SharpBootLogLevel.Information))
+        {
+            return;
+        }
+
+        logger.Log(
+            SharpBootLogLevel.Information,
+            $"开始扫描：程序集 {assemblies.Count} 个"
+            + $"，命名空间 {(namespacePrefixes.Count == 0 ? "<不限>" : string.Join(", ", namespacePrefixes))}"
+            + $"，profile {(activeProfiles.Count == 0 ? "<无>" : string.Join(", ", activeProfiles))}。");
+    }
+
+    private static void LogAssemblySummary(
+        ISharpBootLogger logger,
+        Assembly assembly,
+        int typeCount,
+        int componentCount)
+    {
+        if (!logger.IsEnabled(SharpBootLogLevel.Debug))
+        {
+            return;
+        }
+
+        logger.Log(
+            SharpBootLogLevel.Debug,
+            $"程序集 {assembly.GetName().Name}：{typeCount} 个类型，{componentCount} 个组件。");
+    }
+
+    private static void LogRegistrationOrder(ISharpBootLogger logger, List<ComponentDescriptor> ordered)
+    {
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var descriptor = ordered[i];
+            var services = descriptor.Services.Count == 0
+                ? "<无服务>"
+                : string.Join(", ", descriptor.Services.Select(static key => key.Name is null
+                    ? key.ServiceType.Name
+                    : $"{key.ServiceType.Name}#{key.Name}"));
+
+            logger.Log(
+                SharpBootLogLevel.Debug,
+                $"注册 [{i}] {descriptor.DisplayName} -> {services} "
+                + $"({descriptor.Lifetime}, {descriptor.InjectionPoints.Count} 注入点, 来源 {descriptor.Source})");
+
+            if (!logger.IsEnabled(SharpBootLogLevel.Trace))
+            {
+                continue;
+            }
+
+            LogInjectionPoints(logger, descriptor);
+        }
+    }
+
+    /// <summary>
+    /// 输出单个组件的注入点明细。放在 Trace 是因为它随组件数量线性放大。
+    /// </summary>
+    private static void LogInjectionPoints(ISharpBootLogger logger, ComponentDescriptor descriptor)
+    {
+        foreach (var point in descriptor.InjectionPoints)
+        {
+            string detail;
+            if (point.IsConfigurationValue)
+            {
+                detail = $"配置 '{point.ValueText}'";
+            }
+            else
+            {
+                detail = point.Qualifier is null
+                    ? $"类型 {point.TargetType.Name}"
+                    : $"类型 {point.TargetType.Name}（按名 {point.Qualifier}）";
+            }
+
+            logger.Log(
+                SharpBootLogLevel.Trace,
+                $"  {descriptor.DisplayName}.{point.Kind} {point.DisplayName}: {detail}"
+                + $"{(point.Required ? string.Empty : "（可选）")}");
+        }
+
+        foreach (var autowired in descriptor.AutowiredMethods)
+        {
+            logger.Log(
+                SharpBootLogLevel.Trace,
+                $"  {descriptor.DisplayName} 注入方法 {autowired.Method.Name}"
+                + $"（{autowired.Parameters.Count} 参数）");
+        }
+
+        if (descriptor.PostConstruct is not null)
+        {
+            logger.Log(
+                SharpBootLogLevel.Trace,
+                $"  {descriptor.DisplayName} 初始化回调 {descriptor.PostConstruct.Name}");
+        }
+
+        if (descriptor.PreDestroy is not null)
+        {
+            logger.Log(
+                SharpBootLogLevel.Trace,
+                $"  {descriptor.DisplayName} 销毁回调 {descriptor.PreDestroy.Name}");
+        }
+    }
+
+    private static RegistrationReport BuildReport(
+        ScanOptions options,
+        List<ComponentDescriptor> ordered,
+        List<RegistrationEntry> skipped,
+        IReadOnlyList<Type> autoConfigurations,
+        List<ScannedAssemblyInfo> assemblyInfos,
+        List<SharpBootDiagnostic> diagnostics,
+        TimeSpan elapsed)
+    {
+        var registered = new List<RegistrationEntry>(ordered.Count);
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var descriptor = ordered[i];
+            registered.Add(new RegistrationEntry
+            {
+                Type = descriptor.ImplementationType,
+                DisplayName = descriptor.DisplayName,
+                Decision = RegistrationDecision.Registered,
+                Source = descriptor.Source,
+                Services = descriptor.Services,
+                Lifetime = descriptor.Lifetime,
+                InjectionPointCount = descriptor.InjectionPoints.Count,
+                Order = i,
+                Reason = descriptor.FactoryMethod is not null
+                    ? $"由 {descriptor.FactoryDeclaringType?.Name}.{descriptor.FactoryMethod.Name} 产出"
+                    : null,
+            });
+        }
+
+        return new RegistrationReport
+        {
+            Assemblies = assemblyInfos,
+            NamespacePrefixes = options.NamespacePrefixes,
+            ActiveProfiles = options.ActiveProfiles,
+            Registered = registered,
+            Skipped = skipped,
+            AutoConfigurations = autoConfigurations
+                .Select(static type => type.FullName ?? type.Name)
+                .ToList(),
+            ExcludedAutoConfigurations = [.. options.ExcludedAutoConfigurationNames],
+            ScanDuration = elapsed,
+            Diagnostics = diagnostics,
+        };
     }
 }

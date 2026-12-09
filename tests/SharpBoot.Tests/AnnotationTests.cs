@@ -1,6 +1,6 @@
-using Microsoft.Extensions.Configuration;
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
+using SharpBoot.Configuration;
 
 namespace SharpBoot.Tests.Attributes;
 
@@ -187,8 +187,7 @@ public sealed class ConditionalTests
     {
         public FakeConditionContext(Dictionary<string, string?>? values = null)
         {
-            var config = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
-            Configuration = config;
+            Configuration = new InMemoryConfigurationView(values ?? []);
         }
 
         public FakeConditionRegistry Registry { get; } = new();
@@ -197,7 +196,7 @@ public sealed class ConditionalTests
 
         public Dictionary<string, Type> Types { get; } = new(StringComparer.Ordinal);
 
-        public IConfiguration Configuration { get; }
+        public IConfigurationView Configuration { get; }
 
         public IReadOnlyCollection<string> ActiveProfiles { get; } = [];
 

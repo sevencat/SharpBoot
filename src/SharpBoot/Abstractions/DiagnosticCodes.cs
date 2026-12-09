@@ -43,4 +43,19 @@ public static class DiagnosticCodes
 
     /// <summary>重复的配置源声明已被合并。</summary>
     public const string DuplicatePropertySource = "SB1040";
+
+    /// <summary>配置源无法加载（路径不存在、格式错误、没有对应的加载方式）。</summary>
+    public const string PropertySourceUnavailable = "SB1041";
+
+    /// <summary>配置绑定失败（值无法转换、前缀下无配置、存在未知键）。</summary>
+    public const string ConfigurationBindingFailed = "SB1042";
+
+    /// <summary>自动配置清单无法解析（类型不存在、缺少注解、无法读取）。</summary>
+    public const string AutoConfigurationManifestInvalid = "SB1050";
+
+    /// <summary>自动配置之间的 <c>before</c>/<c>after</c> 出现环，已按稳定顺序回退。</summary>
+    public const string AutoConfigurationCycle = "SB1051";
+
+    /// <summary>标注 <c>[AutoConfiguration]</c> 的类被组件扫描到并已跳过。</summary>
+    public const string AutoConfigurationScanned = "SB1052";
 }

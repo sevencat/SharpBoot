@@ -1,0 +1,8 @@
+{
+  "embedded": {
+    "name": "from-embedded",
+    "retry": {
+      "count": 3
+    }
+  }
+}

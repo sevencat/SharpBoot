@@ -23,13 +23,13 @@ internal sealed class DescriptorBuilder
     /// <param name="type">实现类型。</param>
     /// <param name="component">组件注解。</param>
     /// <param name="source">发现来源。</param>
-    /// <param name="configurationPrefix">配置绑定前缀。</param>
+    /// <param name="bindable">配置绑定声明；非绑定类为 <see langword="null"/>。</param>
     /// <returns>组件描述。</returns>
     internal ComponentDescriptor BuildClass(
         Type type,
         ComponentAttribute component,
         RegistrationSource source,
-        string? configurationPrefix = null)
+        ConfigurationPropertiesAttribute? bindable = null)
     {
         var constructor = SelectConstructor(type);
         var injectionPoints = new List<InjectionPoint>();
@@ -65,7 +65,9 @@ internal sealed class DescriptorBuilder
             Profiles = [.. type.GetCustomAttributes<ProfileAttribute>(true)],
             PropertySources = [.. type.GetCustomAttributes<PropertySourceAttribute>(true)],
             Aspect = BuildAspect(type),
-            ConfigurationPrefix = configurationPrefix,
+            ConfigurationPrefix = bindable?.Prefix,
+            ConfigurationValidateOnStart = bindable?.ValidateOnStart ?? true,
+            ConfigurationIgnoreUnknownFields = bindable?.IgnoreUnknownFields ?? true,
             PostConstruct = FindLifecycleMethod(type, typeof(PostConstructAttribute), type, _diagnostics),
             PreDestroy = FindLifecycleMethod(type, typeof(PreDestroyAttribute), type, _diagnostics),
         };
@@ -436,7 +438,7 @@ internal sealed class DescriptorBuilder
             Member = member,
             Parameter = parameter,
             TargetType = parameter.ParameterType,
-            DisplayName = $"{owner.Name}.{member.Name}({parameter.Name})",
+            DisplayName = $"{owner.Name}.{MemberName(member)}({parameter.Name})",
             Required = required,
             Qualifier = ResolveQualifier(marker, parameter.Name),
             ValueText = value?.Text,
@@ -490,6 +492,13 @@ internal sealed class DescriptorBuilder
 
         return new InjectionMarker(isInjection, required, qualifier, isResource);
     }
+
+    /// <summary>
+    /// 成员的显示名。构造器的 <see cref="MemberInfo.Name"/> 是 <c>.ctor</c>，
+    /// 直接拼进显示名会得到 <c>Foo..ctor(x)</c>，因此统一换成类型名。
+    /// </summary>
+    private static string MemberName(MemberInfo member)
+        => member is ConstructorInfo ? member.DeclaringType?.Name ?? "ctor" : member.Name;
 
     /// <summary>
     /// 解析限定名。<c>[Resource]</c> 未显式给名称时，按 JSR-250 取成员名作为默认名称。
