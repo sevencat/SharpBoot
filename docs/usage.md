@@ -1631,7 +1631,7 @@ Console.WriteLine(app.RegisteredBeanNames.Count);
 | 循环依赖 | 构造器环与属性环**都直接报错**（`CircularDependencyException`，含完整链路）。`Lazy<T>` / `ObjectFactory<T>` **不能**打破构造器环 |
 | 集合注入 | 注入点只支持 `IEnumerable<T>`；`List<T>` / `IList<T>` / `T[]` 不可用（`[Value]` 的集合绑定是另一码事）。字典映射 `IReadOnlyDictionary<string,T>` **支持** |
 | 类代理 | 不支持。切面只能作用于有接口的服务，且需通过接口解析 |
-| 开放泛型 | Autofac 完整支持；DryIoc 只做构造器注入，属性注入与 AOP 不生效（`SB1070`） |
+| 开放泛型 | Autofac 完整支持；DryIoc 只做构造器注入，属性注入与 AOP 不生效（`SB1070`）。两个后端都支持**按闭合形态注入**（`IRepository<>` 注册 → `IRepository<Foo>` 可注入） |
 | Scoped | 根容器本身是一个作用域：从根容器解析得到「应用级唯一」实例；单例可以依赖 Scoped（会被延长到应用结束） |
 | 容器自身 | `IContainer` / `IServiceScope` 可注入，但 `IEnumerable<IContainer>` 无意义（不扩展集合语义） |
 | NativeAOT / 裁剪 | 不支持（扫描与反射装配跟裁剪本质对立） |

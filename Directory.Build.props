@@ -13,6 +13,12 @@
     <RepositoryType>git</RepositoryType>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+
+    <!-- 0.1.1：修复 DryIoc 后端「开放泛型的闭合形态被判成未注册」，
+         导致 [Service]/[Component] 组件注入 ILogger<T> 启动即抛 InjectionException。 -->
+    <Version>0.1.1</Version>
+    <PackageProjectUrl>https://github.com/sevencat/SharpBoot</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/sevencat/SharpBoot.git</RepositoryUrl>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(IsPackable)' == 'true'">

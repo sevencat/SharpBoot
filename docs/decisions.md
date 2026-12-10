@@ -113,6 +113,15 @@ DryIoc 后端走的是**另一条路线**：上游本身提供 `DryIoc.Internal`
 属性注入与 AOP 不生效，并记 `SB1070` 诊断。原因是解析时才闭合，此时拿不到扫描期元数据。
 Autofac 后端目前没有这条限制。
 
+**开放泛型覆盖闭合形态**：一次 `IRepository<>` 注册必须让 `IRepository<Foo>` 可注入，
+两个后端都要成立。Autofac 后端直接问 Autofac（`TryResolve(IEnumerable<T>)`），天然成立；
+DryIoc 后端靠自建索引回答「有没有注册」，所以索引的 `Count` / `Contains` 都要回落开放泛型定义
+（`CollectionKeys` 早就这么做了，`Count` / `Contains` 曾经漏掉）。
+漏掉的后果不是「容器解析失败」，而是**容器根本没被问到**：
+`DefaultBeanActivator` 先看候选数量，为 0 就直接判未注册并抛 `InjectionException`，
+于是宿主注册的 `ILogger<T>` / `IOptions<T>` 这类开放泛型服务注入不进 `[Component]`/`[Service]` 组件。
+回归测试见 `tests/SharpBoot.Tests/OpenGenericTests.cs`（双后端）。
+
 `SharpBoot.dll` 内部组织结构（单程序集，四个命名空间）：
 
 ```

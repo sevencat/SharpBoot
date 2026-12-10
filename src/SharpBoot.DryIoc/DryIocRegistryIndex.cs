@@ -99,10 +99,43 @@ internal sealed class DryIocRegistryIndex
     internal IReadOnlyDictionary<string, Type> NameToType => _nameToType;
 
     /// <summary>判断服务键是否已登记。</summary>
-    internal bool Contains(ServiceKey key) => _keys.Contains(key);
+    /// <remarks>
+    /// 闭合泛型还要看它的开放泛型定义：<c>ILogger&lt;Foo&gt;</c> 这类服务由
+    /// <c>ILogger&lt;&gt;</c> 的一次开放泛型注册覆盖，容器能解析，索引也必须这么回答，
+    /// 否则调用方（激活器的 <c>CountRegistrations</c> 前置判断）会把它当成「没注册」。
+    /// </remarks>
+    internal bool Contains(ServiceKey key)
+        => _keys.Contains(key) || TryGetOpenGenericKey(key, out var open) && _keys.Contains(open);
 
     /// <summary>统计指定服务类型的无名注册条数。</summary>
-    internal int Count(Type serviceType) => _counts.GetValueOrDefault(serviceType);
+    /// <remarks>
+    /// <para>
+    /// 闭合泛型没有独立登记时回落它的开放泛型定义——与 <see cref="CollectionKeys"/>、
+    /// <see cref="Contains(ServiceKey)"/> 保持同一套「开放泛型覆盖闭合形态」的语义。
+    /// </para>
+    /// <para>
+    /// 这个回落是必需的：<c>DefaultBeanActivator</c> 先用本方法判断候选数量，
+    /// 返回 0 就直接判「未注册」，根本不会去问容器（而容器本来能解析闭合形态）。
+    /// 真实症状是宿主注册的开放泛型服务注入不了，例如 <c>[Service]</c> 组件写
+    /// <c>ILogger&lt;Foo&gt;</c>、<c>IOptions&lt;Foo&gt;</c> 时启动即抛 InjectionException。
+    /// </para>
+    /// <para>
+    /// 两边各登记一次时按闭合那份算：DryIoc 解析闭合类型时优先命中精确注册，
+    /// 不会出现「两个候选」的歧义。
+    /// </para>
+    /// </remarks>
+    internal int Count(Type serviceType)
+    {
+        if (_counts.TryGetValue(serviceType, out var direct))
+        {
+            return direct;
+        }
+
+        return serviceType.IsConstructedGenericType
+            && _counts.TryGetValue(serviceType.GetGenericTypeDefinition(), out var open)
+                ? open
+                : 0;
+    }
 
     /// <summary>取某服务类型的全部具名键（不含 <c>[Primary]</c> 专用键）。</summary>
     /// <param name="serviceType">服务类型。</param>
@@ -141,4 +174,20 @@ internal sealed class DryIocRegistryIndex
             && markers.TryGetValue(serviceType, out var marker)
                 ? marker
                 : null;
+
+    /// <summary>把闭合泛型的无名键换算成其开放泛型定义的键。</summary>
+    /// <param name="key">原始服务键。</param>
+    /// <param name="open">换算结果。</param>
+    /// <returns>该键是「无名的闭合泛型」时为 <see langword="true"/>。</returns>
+    private static bool TryGetOpenGenericKey(ServiceKey key, out ServiceKey open)
+    {
+        if (key.Name is null && key.ServiceType.IsConstructedGenericType)
+        {
+            open = ServiceKey.Of(key.ServiceType.GetGenericTypeDefinition());
+            return true;
+        }
+
+        open = default;
+        return false;
+    }
 }
