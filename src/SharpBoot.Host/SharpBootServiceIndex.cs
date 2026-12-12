@@ -184,13 +184,27 @@ internal sealed class SharpBootServiceIndex
 
         if (descriptor.IsKeyedService)
         {
-            if (descriptor.KeyedImplementationFactory is not { } keyedFactory)
+            var key = descriptor.ServiceKey;
+
+            if (descriptor.KeyedImplementationFactory is { } keyedFactory)
             {
-                return null;
+                return context => keyedFactory(ScopedProvider(context, index), key!);
             }
 
-            var key = descriptor.ServiceKey;
-            return context => keyedFactory(ScopedProvider(context, index), key!);
+            // KeyedImplementationType：与下面的 ImplementationType 同理交给 ActivatorUtilities 构造。
+            // 差别只在「服务键」也要参与构造：AddKeyedSingleton<TService>(key) 这类注册的实现类型
+            // 常把键声明成 [ServiceKey] 参数（例如 AddOpenApi() 的 OpenApiDocumentService(string documentName)）。
+            // ActivatorUtilities 不认 [ServiceKey]（它是 MS.DI 调用点工厂的约定），所以这里显式把键
+            // 当实参传进去；没有该参数时不要传，否则它会因为「多余的实参」直接报错。
+            if (descriptor.KeyedImplementationType is { } keyedImplementationType)
+            {
+                var takesKey = RequiresServiceKey(keyedImplementationType);
+                return context => takesKey
+                    ? ActivatorUtilities.CreateInstance(ScopedProvider(context, index), keyedImplementationType, key!)
+                    : ActivatorUtilities.CreateInstance(ScopedProvider(context, index), keyedImplementationType);
+            }
+
+            return null;
         }
 
         if (descriptor.ImplementationFactory is { } factory)
@@ -205,6 +219,25 @@ internal sealed class SharpBootServiceIndex
         return descriptor.ImplementationType is { } implementationType
             ? context => ActivatorUtilities.CreateInstance(ScopedProvider(context, index), implementationType)
             : null;
+    }
+
+    /// <summary>判断实现类型的某个构造函数是否需要由服务键提供参数。</summary>
+    /// <param name="implementationType">实现类型。</param>
+    /// <returns>存在 <c>[ServiceKey]</c> 参数返回 <see langword="true"/>。</returns>
+    private static bool RequiresServiceKey(Type implementationType)
+    {
+        foreach (var constructor in implementationType.GetConstructors())
+        {
+            foreach (var parameter in constructor.GetParameters())
+            {
+                if (parameter.IsDefined(typeof(ServiceKeyAttribute), inherit: false))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>为工厂委托构造「当前作用域」的服务提供者。</summary>

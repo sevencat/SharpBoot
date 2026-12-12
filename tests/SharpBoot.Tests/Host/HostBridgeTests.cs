@@ -72,6 +72,17 @@ public sealed class Repository<T> : IRepository<T>
     public Type ElementType => typeof(T);
 }
 
+/// <summary>构造参数由服务键提供的服务，模拟 <c>AddOpenApi()</c> 的注册形态。</summary>
+public sealed class KeyedByName
+{
+    /// <summary>创建实例。</summary>
+    /// <param name="name">由注册键提供的名称。</param>
+    public KeyedByName([ServiceKey] string name) => Name = name;
+
+    /// <summary>来自服务键的名称。</summary>
+    public string Name { get; }
+}
+
 /// <summary>
 /// <c>IServiceCollection</c> → SharpBoot 的桥接语义，两个后端各跑一遍。
 /// </summary>
@@ -295,6 +306,36 @@ public sealed class HostBridgeTests
         Assert.Equal("hello", ((IGreeter)provider.GetRequiredKeyedService(typeof(IGreeter), "en")!).Greet());
         Assert.Equal("other", ((IGreeter)provider.GetRequiredKeyedService(typeof(IGreeter), "other")!).Greet());
         Assert.Null(provider.GetKeyedService(typeof(IGreeter), "missing"));
+    }
+
+    [Theory]
+    [MemberData(nameof(Backends))]
+    public void 带键实现类型用服务键构造(string backend)
+    {
+        // 真实症状：AddOpenApi() 以文档名为键注册 OpenApiDocumentService（构造参数带 [ServiceKey]），
+        // 桥接层早先把「带键 + 实现类型」直接判成无法激活，导致 /openapi/v1.json 500。
+        using var provider = Build(backend, s => s.AddKeyedSingleton<KeyedByName>("en"));
+
+        var instance = (KeyedByName)provider.GetRequiredKeyedService(typeof(KeyedByName), "en")!;
+
+        Assert.Equal("en", instance.Name);
+    }
+
+    [Theory]
+    [MemberData(nameof(Backends))]
+    public void 带键实现类型无服务键参数时照常构造(string backend)
+    {
+        using var provider = Build(
+            backend,
+            s =>
+            {
+                s.AddSingleton<IGreeter, Greeter>();
+                s.AddKeyedSingleton<GreeterConsumer>("plain");
+            });
+
+        var instance = (GreeterConsumer)provider.GetRequiredKeyedService(typeof(GreeterConsumer), "plain")!;
+
+        Assert.Equal("hello", instance.Greeter.Greet());
     }
 
     [Fact]

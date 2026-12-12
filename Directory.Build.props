@@ -15,8 +15,11 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
 
     <!-- 0.1.1：修复 DryIoc 后端「开放泛型的闭合形态被判成未注册」，
-         导致 [Service]/[Component] 组件注入 ILogger<T> 启动即抛 InjectionException。 -->
-    <Version>0.1.1</Version>
+         导致 [Service]/[Component] 组件注入 ILogger<T> 启动即抛 InjectionException。
+         0.1.2：宿主桥接支持「带键 + 实现类型」注册（AddKeyedSingleton<T>(key)），
+         构造函数里的 [ServiceKey] 参数由注册键提供；此前这类注册在 ASP.NET Core 里
+         会让 AddOpenApi() 的 OpenApiDocumentService 无法激活（/openapi/v1.json 500）。 -->
+    <Version>0.1.2</Version>
     <PackageProjectUrl>https://github.com/sevencat/SharpBoot</PackageProjectUrl>
     <RepositoryUrl>https://github.com/sevencat/SharpBoot.git</RepositoryUrl>
   </PropertyGroup>

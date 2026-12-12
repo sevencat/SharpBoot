@@ -1482,6 +1482,8 @@ host.Dispose()
 - 同类型多注册 → `GetService<T>()` 返回**最后一个**，`IEnumerable<T>` 返回全部。
 - 实现了 `IServiceProviderIsService`、`ISupportRequiredService`、`IKeyedServiceProvider`。
 - 带键注册（`AddKeyedSingleton`）要求键是 **字符串**，否则构建期报错。
+- 带键注册使用实现类型时，构造函数里的 `[ServiceKey]` 参数由注册键提供
+  （`AddKeyedSingleton<Foo>("a")` + `Foo([ServiceKey] string name)` → `name == "a"`）。
 
 ### 19.4 每请求一个组件
 

@@ -208,6 +208,9 @@ builder.Host.UseServiceProviderFactory(
 - 同类型多注册时 `GetService<T>()` 返回**最后一个**。实现方式是给最后一条注册额外挂一个内部名称键
   （`\u0001sdi-last:<类型全名>`），因此同一条注册不会产生两个实例，也不影响集合解析。
 - 带键注册（`AddKeyedSingleton`）要求键是字符串，映射成名称键；非字符串键在构建期直接报错。
+- 带键注册的实现类型若把键声明成 `[ServiceKey]` 参数（`AddOpenApi()` 的 `OpenApiDocumentService(string documentName)`
+  就是这种形态），桥接层会把服务键作为实参交给 `ActivatorUtilities`；没有该参数时照常构造，
+  不再退化成「引擎反射激活 + 猜依赖」。
 - 实现 `IServiceProviderIsService`、`ISupportRequiredService`、`IKeyedServiceProvider`，
   避免框架侧拿到「只能做 Base 解析」的残缺提供者。
 
