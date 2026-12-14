@@ -9,8 +9,12 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- 控制台要读 appsettings.json：Microsoft 配置适配随 SharpBoot.Host 提供。 -->
+    <!-- 控制台要读 appsettings.json：SharpBoot.Host 只负责把 IConfiguration 桥接进 SharpBoot，
+         具体的配置源（JSON / 环境变量 / 命令行）由应用自己引用、自己构建。 -->
     <ProjectReference Include="..\..\src\SharpBoot.Host\SharpBoot.Host.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.CommandLine" Version="10.0.0" />
   </ItemGroup>
 
   <ItemGroup>

@@ -36,6 +36,15 @@ public sealed class DotEnvConfigurationView : IConfigurationView
     /// <summary>空视图。</summary>
     public static DotEnvConfigurationView Empty { get; } = new(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// 全部条目（原始键名 → 值，大小写不敏感）。
+    /// </summary>
+    /// <remarks>
+    /// 供需要枚举来源键的集成方使用，例如把 <c>.env</c> 接入
+    /// <c>Microsoft.Extensions.Configuration</c> 时构建子节点索引。
+    /// </remarks>
+    public IReadOnlyDictionary<string, string> Entries => _values;
+
     /// <summary>解析 dotenv 文本。</summary>
     /// <param name="text">文件内容。</param>
     /// <returns>配置视图。</returns>

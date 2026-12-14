@@ -41,13 +41,15 @@
 # 控制台 / 类库：只要一个包
 dotnet add package Sevencat.SharpBoot
 
-# Web / Generic Host：再加宿主包（含 Microsoft 配置适配）
+# Web / Generic Host：再加宿主包（IConfiguration 桥接 + AddDotEnv）
 dotnet add package Sevencat.SharpBoot
 dotnet add package Sevencat.SharpBoot.Host
 ```
 
-> 门面**零 NuGet 依赖**，自带容器后端。控制台要读 `appsettings.json`、环境变量或命令行时
-> 才加 `Sevencat.SharpBoot.Host`；`.env` 由门面自带的 `DotEnvConfigurationView` 处理，不需要宿主包。
+> 门面**零 NuGet 依赖**，自带容器后端。`.env` 由门面自带的 `DotEnvConfigurationView` 处理，
+> 不需要宿主包；要读 `appsettings.json`、环境变量或命令行时，自己引用对应的
+> `Microsoft.Extensions.Configuration.*` 包构建 `IConfiguration`，再加上 `Sevencat.SharpBoot.Host`
+> 做桥接（见 §8）。
 
 ```csharp
 using SharpBoot.Abstractions;
@@ -748,22 +750,36 @@ public sealed class AppConfiguration { }
 | 来源 | 需要什么 | 用法 |
 |---|---|---|
 | 内存字典 | 门面 | `new InMemoryConfigurationView(dict)` |
-| `.env` 文件 | 门面（零依赖） | `DotEnvConfigurationView.Load(path)` |
-| `appsettings.json` / 环境变量 / 命令行 / 内嵌资源 | **`Sevencat.SharpBoot.Host`** | `MicrosoftConfigurationSources.*` 或 `configuration.AsSharpBootView()` |
+| `.env` 文件 | 门面（零依赖） | `DotEnvConfigurationView.Load(path)`；或经 Host 接入 `IConfigurationBuilder`：`builder.AddDotEnv(path)` |
+| `IConfiguration`（`appsettings.json` / 环境变量 / 命令行 / 内嵌资源……） | 配置包由应用自己引用并构建；**`Sevencat.SharpBoot.Host`** 只负责桥接 | `configuration.AsSharpBootView()` |
 
-`.env` 因此不需要引宿主包；要读 `appsettings.json` 时才加 `Sevencat.SharpBoot.Host`。
+`Sevencat.SharpBoot.Host` 只依赖 `Microsoft.Extensions.Configuration.Abstractions` 与
+`Microsoft.Extensions.DependencyInjection.Abstractions`：它**不读** JSON、环境变量或命令行——
+这些配置源由你在应用里用 `Microsoft.Extensions.Configuration.*` 自己构建成 `IConfiguration` 再传进来。
 
 ### 8.2 用 Microsoft.Extensions.Configuration
 
-适配层在宿主包里（`SharpBoot.Configuration.Microsoft` 命名空间，保持与 v0.1 一致）：
+在应用里（而不是 SharpBoot 里）引用需要的配置包：
+
+```bash
+dotnet add package Microsoft.Extensions.Configuration.Json
+dotnet add package Microsoft.Extensions.Configuration.EnvironmentVariables
+dotnet add package Microsoft.Extensions.Configuration.CommandLine
+```
+
+自己构建 `IConfiguration`，再交给宿主包的 `AsSharpBootView()` 包装（命名空间
+`SharpBoot.Configuration.Microsoft`）：
 
 ```csharp
 using Microsoft.Extensions.Configuration;
 using SharpBoot.Configuration.Microsoft;
 
 var configuration = new ConfigurationBuilder()
+    .SetBasePath(AppContext.BaseDirectory)
     .AddJsonFile("appsettings.json", optional: true)
     .AddEnvironmentVariables()
+    .AddCommandLine(args)
+    .AddDotEnv(Path.Combine(AppContext.BaseDirectory, ".env"))   // 可选：把 .env 也接进同一个 IConfiguration
     .Build();
 
 var app = new SharpBootBuilder()
@@ -772,14 +788,9 @@ var app = new SharpBootBuilder()
     .Build();
 ```
 
-单独加载某个来源时用工厂方法，它们都返回 `IConfigurationView`：
-
-```csharp
-var json = MicrosoftConfigurationSources.LoadFile(AppContext.BaseDirectory, "appsettings.json");
-var env = MicrosoftConfigurationSources.FromEnvironment();
-var cli = MicrosoftConfigurationSources.FromCommandLine(args);
-var embedded = MicrosoftConfigurationSources.LoadEmbedded(typeof(Program).Assembly, "appsettings.json");
-```
+`new MicrosoftConfigurationView(configuration)` 与 `configuration.AsSharpBootView()` 等价。
+宿主包**不提供** `LoadFile` / `FromEnvironment` / `FromCommandLine` 这类工厂：
+配置怎么来由你决定，它只认一个 `IConfiguration`。
 
 ### 8.3 叠加多个来源
 
@@ -788,9 +799,8 @@ var embedded = MicrosoftConfigurationSources.LoadEmbedded(typeof(Program).Assemb
 ```csharp
 var config = new CompositeConfigurationView(
 [
-    new ConfigurationSourceEntry("appsettings.json", 0, json!),
+    new ConfigurationSourceEntry("appsettings.json", 0, configuration.AsSharpBootView()),
     new ConfigurationSourceEntry(".env", 1, DotEnvConfigurationView.Load(".env")!),
-    new ConfigurationSourceEntry("env", 2, MicrosoftConfigurationSources.FromEnvironment()),
 ]);
 
 var app = new SharpBootBuilder()
@@ -800,6 +810,9 @@ var app = new SharpBootBuilder()
 ```
 
 `config.FindProvider("app.name")` 可以查出某个键最终由哪个来源提供，便于排障。
+
+> 如果所有来源都已经放进同一个 `IConfiguration`（比如用 `AddJsonFile` + `AddDotEnv` 链式构建），
+> 一个 `configuration.AsSharpBootView()` 就够，不需要再套 `CompositeConfigurationView`。
 
 ### 8.4 `.env`
 
@@ -814,13 +827,24 @@ QUOTED="say \"hi\""
 ```
 
 ```csharp
+// 方式一：直接用门面里的视图（零依赖）
 var env = DotEnvConfigurationView.Load(Path.Combine(AppContext.BaseDirectory, ".env"));
+
+// 方式二：接入 IConfiguration（需要 Sevencat.SharpBoot.Host）
+var configuration = new ConfigurationBuilder()
+    .AddDotEnv(Path.Combine(AppContext.BaseDirectory, ".env"))   // optional 默认 true
+    .Build();
 ```
 
 - 支持：`KEY=VALUE`、整行/行尾注释、`export` 前缀、单/双引号、双引号内 `\n \t \" \\`、
   值中 `${NAME}` 引用同文件先前键。
 - `APP_NAME=booking` 能被 `${app.name}` 命中（同样的标准转换）。
-- 文件不存在返回 `null`，由调用方决定是报错还是忽略。
+- 文件不存在时 `DotEnvConfigurationView.Load` 返回 `null`；`AddDotEnv` 默认忽略，
+  传 `optional: false` 则抛 `FileNotFoundException`。
+- 经 `AddDotEnv` 接入 `IConfiguration` 时，键里的 `_`、`.`、`__` 都折叠成层级分隔符：
+  `APP_NAME` 等价于 `app:name`，因此 `configuration["app:name"]`、`GetSection("app")["name"]`
+  与 `${app.name}` 都能命中；`APP_RETRY_COUNT` 这类名字在宽松匹配下也能绑定到 `RetryCount`。
+- `.env` 只在构建时读一次，不监听文件变化，也不支持 `Reload`。
 
 ### 8.5 自定义配置源
 
@@ -1575,16 +1599,17 @@ var clock = app.Resolve<ILegacyClock>();           // 旧服务照常可用
 | 场景 | 需要引用 |
 |---|---|
 | 控制台 / 类库 / 测试 / 只需要 `.env` | `Sevencat.SharpBoot` |
-| 要读 `appsettings.json`、环境变量、命令行、内嵌资源 | `Sevencat.SharpBoot` + `Sevencat.SharpBoot.Host` |
+| 要读 `appsettings.json`、环境变量、命令行、内嵌资源 | `Sevencat.SharpBoot` + `Sevencat.SharpBoot.Host`（+ 应用自己的 `Microsoft.Extensions.Configuration.*` 配置包） |
 | Generic Host / ASP.NET Core | 同上（Host 包同时提供 `IServiceProviderFactory` 桥接） |
 
 - 门面**零 NuGet 依赖**：注解、引擎、内置容器后端、配置抽象与 `.env` 解析都在里面，
   控制台只引一个包就能完整运行。
 - 门面不引 `Microsoft.Extensions.DependencyInjection`：宿主桥接在 `SharpBoot.Host`，
   不用 Generic Host 的项目不会被拖入 DI 生态。
-- 门面不对 `SharpBoot.Host` 开放 `Microsoft.Extensions.Configuration` 类型：
-  两者之间只通过 `IConfigurationView` 交流。
-- `SharpBoot.Host` 由 `PublicApiTests` 守住「公开面只有 `SharpBoot.*` 类型」。
+- `SharpBoot.Host` **只依赖 `Microsoft.Extensions.Configuration.Abstractions` 与
+  `Microsoft.Extensions.DependencyInjection.Abstractions`**：不引用具体的配置源包
+  （`.Json` / `.EnvironmentVariables` / `.CommandLine`）。`IConfiguration` 由用户自己构建后传入。
+- `SharpBoot.Host` 由 `PublicApiTests` 守住「公开面只有 `SharpBoot.*` 类型」与「只依赖抽象包」。
 
 **与 Microsoft.Extensions.DependencyInjection 的语义差异**：
 

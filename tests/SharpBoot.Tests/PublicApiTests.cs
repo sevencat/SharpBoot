@@ -120,6 +120,26 @@ public sealed class PublicApiTests
         Assert.DoesNotContain(references, static name => name.StartsWith("Castle", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void 宿主包只依赖配置与DI的抽象包()
+    {
+        // 宿主包只做 IConfiguration → SharpBoot 的桥接与 IServiceProviderFactory 桥接：
+        // 具体的配置源（JSON / 环境变量 / 命令行 / 文件提供者）由用户的应用程序自己引用并构建，
+        // 这样宿主包的依赖最小。断言它不把具体配置包带进来（见 docs/decisions.md §6.1）。
+        var references = typeof(SharpBootContainerBuilder).Assembly
+            .GetReferencedAssemblies()
+            .Select(static name => name.Name ?? string.Empty)
+            .ToArray();
+
+        Assert.Contains("Microsoft.Extensions.Configuration.Abstractions", references);
+        Assert.Contains("Microsoft.Extensions.DependencyInjection.Abstractions", references);
+        Assert.DoesNotContain("Microsoft.Extensions.Configuration", references);
+        Assert.DoesNotContain("Microsoft.Extensions.Configuration.Json", references);
+        Assert.DoesNotContain("Microsoft.Extensions.Configuration.EnvironmentVariables", references);
+        Assert.DoesNotContain("Microsoft.Extensions.Configuration.CommandLine", references);
+        Assert.DoesNotContain("Microsoft.Extensions.FileProviders.Abstractions", references);
+    }
+
     private static IEnumerable<Type> ReferencedTypesOf(Type type)
     {
         const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static

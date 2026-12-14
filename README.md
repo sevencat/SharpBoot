@@ -9,7 +9,7 @@ NuGet：[Sevencat.SharpBoot](https://www.nuget.org/packages/Sevencat.SharpBoot) 
 ## 当前状态
 
 核心功能已就绪：扫描与条件装配、四种注入位置、生命周期、AOP 织入、配置绑定、表达式引擎、容器后端规格测试、宿主桥接。
-规格测试 **575 项**全绿（含「文档示例可编译」校验）。
+规格测试 **582 项**全绿（含「文档示例可编译」校验）。
 
 解析路径**零分配**：单例 30 ns、作用域内 50 ns（与 MS.DI 同量级，见 [docs/performance.md](docs/performance.md)）。
 
@@ -35,7 +35,7 @@ NuGet：[Sevencat.SharpBoot](https://www.nuget.org/packages/Sevencat.SharpBoot) 
 # 控制台：一个包就够
 dotnet add package Sevencat.SharpBoot
 
-# Web / Generic Host
+# Web / Generic Host（想读 JSON/环境变量/命令行，自行再引对应的 Configuration 包）
 dotnet add package Sevencat.SharpBoot
 dotnet add package Sevencat.SharpBoot.Host
 ```
@@ -43,9 +43,11 @@ dotnet add package Sevencat.SharpBoot.Host
 | 包 | NuGet | 内含 |
 |---|---|---|
 | `Sevencat.SharpBoot` | [nuget.org/packages/Sevencat.SharpBoot](https://www.nuget.org/packages/Sevencat.SharpBoot) | 门面兼引擎 + **内置容器后端** + 配置抽象 + `.env` 解析。零 NuGet 依赖 |
-| `Sevencat.SharpBoot.Host` | [nuget.org/packages/Sevencat.SharpBoot.Host](https://www.nuget.org/packages/Sevencat.SharpBoot.Host) | Generic Host / ASP.NET Core 桥接（`IServiceProviderFactory`）+ `Microsoft.Extensions.Configuration` 适配层 |
+| `Sevencat.SharpBoot.Host` | [nuget.org/packages/Sevencat.SharpBoot.Host](https://www.nuget.org/packages/Sevencat.SharpBoot.Host) | Generic Host / ASP.NET Core 桥接（`IServiceProviderFactory`）+ `IConfiguration` 桥接（`AsSharpBootView()`）+ `AddDotEnv`。只依赖 DI 与 Configuration 的**抽象包** |
 
-- `.env` 不需要宿主包（零依赖解析器在门面里）；要读 `appsettings.json` / 环境变量 / 命令行才加 Host。
+- `.env` 不需要宿主包（零依赖解析器在门面里）；要读 `appsettings.json` / 环境变量 / 命令行时，
+  由应用自己引用 `Microsoft.Extensions.Configuration.*` 构建 `IConfiguration`，再加 Host 包桥接。
+- 宿主包**不提供** `LoadFile` / `FromEnvironment` / `FromCommandLine` 这类来源工厂：配置怎么来由你决定。
 - 每个包在 bin 里只产生一个 dll，没有任何被内嵌的第三方程序集。
 
 ### 从 0.1.x 升级到 0.2.0
@@ -77,6 +79,14 @@ var config = new CompositeConfigurationView(
 
 `IContainer` / `IContainerBackend` / `IActivationContext` 等 SPI **未变**，自定义后端的实现无需修改。
 `SharpBoot.Configuration.Microsoft` 命名空间也未变，只是所在包从门面移到了 `Sevencat.SharpBoot.Host`。
+
+### 从 0.2.0 升级到 0.2.1
+
+- **`Sevencat.SharpBoot.Host` 精简依赖**：删除 `MicrosoftConfigurationSources`（`LoadFile` / `LoadEmbedded` /
+  `FromEnvironment` / `FromCommandLine`）。配置源改由应用自己构建 `IConfiguration` 后交给
+  `configuration.AsSharpBootView()`；宿主包只依赖 DI 与 Configuration 的抽象包。
+- 新增 `builder.AddDotEnv(path)`：把门面自带的 `.env` 解析器接入 `IConfigurationBuilder`。
+- 修复 `UseExpressions` 未对 `[Value("#{...}")]` 生效的问题。
 
 ## 快速上手
 
@@ -279,9 +289,11 @@ scope.Services.Resolve<ScopedBean>();     // 每个作用域一份
 - **不支持循环依赖**，属性环与构造器环都直接报错。`Lazy<T>` / `ObjectFactory<T>` 只能推迟**首次解析**，
   不能打破构造器环（容器在激活前就检测到环），正确做法是重构依赖方向或改为按需从容器获取。
 - **不支持 NativeAOT / 裁剪**：扫描与反射装配跟裁剪本质对立，需要 AOT 请用别的 DI 方案。
-- **配置适配层放在宿主包里**：`IConfiguration` ↔ `IConfigurationView` 的桥接编入
-  `SharpBoot.Host.dll`，因此门面保持零 NuGet 依赖，控制台不被拖入 DI 与配置生态。
-  `.env` 由门面自带的零依赖解析器处理（`DotEnvConfigurationView`）。
+- **配置桥接放在宿主包里，且只依赖抽象包**：`IConfiguration` → `IConfigurationView` 的桥接与
+  `AddDotEnv` 编入 `SharpBoot.Host.dll`，宿主包只依赖 `Configuration.Abstractions` 与
+  `DependencyInjection.Abstractions`；JSON / 环境变量 / 命令行等配置源由应用自己构建后传入。
+  门面保持零 NuGet 依赖，控制台不被拖入 DI 与配置生态。`.env` 由门面自带的零依赖解析器处理
+  （`DotEnvConfigurationView`）。
 - **`[Value]` 不只支持标量**：整串单个 `${key}` 且目标类型无法由字符串构造时，按配置节绑定，
   因此实体、`IList<T>`/`IReadOnlyList<T>`、`IDictionary<string,V>`/`IReadOnlyDictionary<string,V>` 都能注入。
 

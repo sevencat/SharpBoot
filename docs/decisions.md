@@ -18,18 +18,21 @@
 | NuGet 包 ID | 程序集名 | 根命名空间 | 内容 |
 |---|---|---|---|
 | `Sevencat.SharpBoot` | `SharpBoot.dll` | `SharpBoot` | 门面兼引擎 + **内置容器后端** + 配置抽象 + `.env` 解析；**零 NuGet 依赖** |
-| `Sevencat.SharpBoot.Host` | `SharpBoot.Host.dll` | `SharpBoot.Host` | 宿主桥接（`IServiceProviderFactory`）+ `Microsoft.Extensions.Configuration` 适配层 |
+| `Sevencat.SharpBoot.Host` | `SharpBoot.Host.dll` | `SharpBoot.Host` | 宿主桥接（`IServiceProviderFactory`）+ `IConfiguration` 桥接 + `AddDotEnv`（只依赖 DI 与 Configuration 的抽象包） |
 
 **控制台只需要一个包**：`Sevencat.SharpBoot` 引用后即可扫描、注入、解析、开作用域，
 且能用 `InMemoryConfigurationView`、`DotEnvConfigurationView`（`.env` 零依赖）或自定义
-`IConfigurationView`。需要读 `appsettings.json` / 环境变量 / 命令行时才加 Host 包。
+`IConfigurationView`。需要读 `appsettings.json` / 环境变量 / 命令行时，自己用
+`Microsoft.Extensions.Configuration.*` 构建好 `IConfiguration`，再加上 Host 包做桥接。
 
 **为什么配置适配在 Host 而不是门面**：门面追求零依赖，配置抽象（`IConfigurationView`）
 与 dotenv 解析器都是纯文本实现，不需要任何 NuGet 包；`Microsoft.Extensions.Configuration`
 的桥接只在「与 .NET 生态对接」时才有价值，因此跟宿主桥接一起放。
 
-> 历史：v0.1 曾把配置适配编进门面，理由是四个后端/宿主包各自内嵌副本会 `CS0433`。
+> 历史：v0.1 曾把配置适配编进门面，理由是多个后端/宿主包各自内嵌副本会 `CS0433`。
 > 后端收敛成一个之后该理由消失，于是搬回 Host 并恢复门面零依赖。
+> Host 原本还带 `MicrosoftConfigurationSources`（读 JSON/环境变量/命令行/内嵌资源），
+> 后来精简为只接受用户构建好的 `IConfiguration`，只额外提供 `AddDotEnv`。
 
 ### 1.1 不再内嵌第三方容器
 
@@ -131,10 +134,18 @@ SharpBoot.Engine          扫描、条件、注入、生命周期、AOP 链编�
 ### 1.3 宿主桥接（`Sevencat.SharpBoot.Host`）
 
 `IServiceCollection` ↔ SharpBoot 的入口，供 Generic Host 与 ASP.NET Core 使用，
-同时提供 `Microsoft.Extensions.Configuration` 适配。
+同时提供 `IConfiguration` 桥接与 `.env` 配置源。
 
-**为什么独立成包**：宿主桥接需要 `DependencyInjection.Abstractions` 与
-`Configuration.*`，门面要保持零依赖，因此这些只能落在 Host。控制台不引 Host 就不会被拖入 DI 生态。
+**为什么独立成包**：宿主桥接需要 `DependencyInjection.Abstractions`；配置桥接需要
+`Configuration.Abstractions`。门面要保持零依赖，因此这两个抽象契约只能落在 Host。
+控制台不引 Host 就不会被拖入 DI 生态。
+
+**依赖边界**：Host 只依赖 `Microsoft.Extensions.Configuration.Abstractions` 与
+`Microsoft.Extensions.DependencyInjection.Abstractions`。具体的配置源包（`.Json`、
+`.EnvironmentVariables`、`.CommandLine`、`FileProviders`）由应用自己引用和构建——
+`IConfiguration` 由用户构建好后传进来，Host 只负责包装成 `IConfigurationView`。
+`AddDotEnv` 是唯一的例外：它把门面的 `.env` 解析器做成 `IConfigurationSource`，
+而 `IConfigurationSource` / `IConfigurationProvider` 都在抽象包里，不引入额外依赖。
 
 **没有厂商集成包**：不依赖 `Autofac.Extensions.DependencyInjection` 之类的桥接，
 而是自写 `IServiceProviderFactory<SharpBootContainerBuilder>`，泛型参数是自家类型，
@@ -602,29 +613,41 @@ Spring 的 `ApplicationContext` 可注入。
 ### 6.1 配置源
 
 公开 API 只用自定义的 `IConfigurationView`（两个成员：`GetValue` + `GetChildKeys`）。
-`Microsoft.Extensions.Configuration` 的适配层（`MicrosoftConfigurationView`、
-`MicrosoftConfigurationSources`）**编在宿主包 `SharpBoot.Host.dll` 内**（命名空间保持
-`SharpBoot.Configuration.Microsoft`，用户 `using` 不用改）。
+`Microsoft.Extensions.Configuration` 的桥接（`MicrosoftConfigurationView` /
+`AsSharpBootView`）与 `.env` 配置源（`AddDotEnv`）**编在宿主包 `SharpBoot.Host.dll` 内**
+（命名空间 `SharpBoot.Configuration.Microsoft`）。
 
 - 门面不引任何 NuGet 包，因此控制台默认只能用 `InMemoryConfigurationView`、
   `DotEnvConfigurationView` 或自定义视图。
-- 适配层提供 `LoadFile` / `LoadEmbedded` / `FromEnvironment` / `FromCommandLine` 四个工厂，
-  都返回 `IConfigurationView`；**不再有来源注册表**。
+- **宿主包只接受 `IConfiguration`**：只依赖 `Microsoft.Extensions.Configuration.Abstractions`
+  与 `Microsoft.Extensions.DependencyInjection.Abstractions`，不依赖任何具体配置源包
+  （`.Json` / `.EnvironmentVariables` / `.CommandLine` / `FileProviders`）。
+  JSON、环境变量、命令行等来源由应用自己引用并构建成 `IConfiguration` 后传进来，
+  「读哪些源」的决定权留给应用，宿主包不被拖入用户不用的配置包。
+- 宿主包唯一附加的配置能力是把门面自带的 `.env` 零依赖解析器接入 `IConfigurationBuilder`：
+  `builder.AddDotEnv(path)`。`IConfigurationSource` / `IConfigurationProvider` 本身就在抽象包里，
+  不需要额外依赖。`APP_NAME` 折叠为 `app:name`（`_`、`.`、`__` 都视为层级分隔符），
+  读取时委托给 `DotEnvConfigurationView.GetValue` 复用其「原名 → 标准转换 → 宽松匹配」三级查找。
 - 多个来源的叠加由 `CompositeConfigurationView` + `ConfigurationSourceEntry` 完成：
-  按 `Order` 升序，后者覆盖前者。调用方直接组合，不需要注解声明。
+  按 `Order` 升序，后者覆盖前者；全部放进同一个 `IConfiguration` 时则不需要它。
 
 ```csharp
-var config = new CompositeConfigurationView(
-[
-    new ConfigurationSourceEntry("appsettings.json", 0, jsonView),
-    new ConfigurationSourceEntry(".env", 1, DotEnvConfigurationView.Load(".env")!),
-    new ConfigurationSourceEntry("env", 2, MicrosoftConfigurationSources.FromEnvironment()),
-]);
+var configuration = new ConfigurationBuilder()
+    .AddJsonFile("appsettings.json", optional: true)
+    .AddEnvironmentVariables()
+    .AddDotEnv(".env")
+    .Build();
+
+using var app = new SharpBootBuilder()
+    .ScanAssemblies(typeof(Program).Assembly)
+    .UseConfiguration(configuration.AsSharpBootView())
+    .Build();
 ```
 
-> v0.1 曾提供 `[PropertySource]` 注解 + `PropertySourceResolver`（标识 → 加载委托的注册表）。
-> 这是一层没必要的间接：引擎从不自动消费该注解，用户仍要手写
-> `MicrosoftConfigurationSources.Build(...)`。重构时整体删除，只保留 `CompositeConfigurationView`。
+> v0.1 曾提供 `[PropertySource]` 注解 + `PropertySourceResolver`（标识 → 加载委托的注册表），
+> 以及宿主包里的 `MicrosoftConfigurationSources` 工厂（`LoadFile` / `LoadEmbedded` /
+> `FromEnvironment` / `FromCommandLine`）。前者是一层没必要的间接；后者要求宿主包依赖
+> 五个具体配置包。重构后两者都已删除：只保留 `AsSharpBootView` 与 `AddDotEnv`。
 
 `.env` 由门面自带的零依赖解析器 `DotEnvConfigurationView` 处理：`DotEnvConfigurationView.Load(path)`
 直接返回视图，`.env` 因此**不需要引宿主包**。

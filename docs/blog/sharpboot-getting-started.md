@@ -33,7 +33,7 @@ dotnet add package Sevencat.SharpBoot
 dotnet add package Sevencat.SharpBoot.Host
 ```
 
-第一个包自带容器实现，没有任何 NuGet 依赖。第二个包才引入 `Microsoft.Extensions.*`，用于 Generic Host 桥接和读 `appsettings.json`。
+第一个包自带容器实现，没有任何 NuGet 依赖。第二个包引入 `Microsoft.Extensions.DependencyInjection.Abstractions` 与 `Microsoft.Extensions.Configuration.Abstractions`：用于 Generic Host 桥接、`IConfiguration` 桥接，外加把 `.env` 接进 `IConfigurationBuilder`。JSON、环境变量、命令行这些配置源由你自己引用并构建好 `IConfiguration` 传进来（需要时再自己装 `Microsoft.Extensions.Configuration.Json` 等包）。
 
 ## 三步跑起来
 
@@ -226,6 +226,7 @@ var config = new InMemoryConfigurationView(new Dictionary<string, string?>
 var config = DotEnvConfigurationView.Load(".env")!;
 
 // ③ Microsoft.Extensions.Configuration（需要 Sevencat.SharpBoot.Host）
+//    配置源包（.Json / .EnvironmentVariables / .CommandLine）由应用自己引用、自己构建
 var config = new ConfigurationBuilder()
     .AddJsonFile("appsettings.json", optional: true)
     .AddEnvironmentVariables()
@@ -234,20 +235,31 @@ var config = new ConfigurationBuilder()
     .AsSharpBootView();
 ```
 
-多个来源叠加用 `CompositeConfigurationView`，后者覆盖前者：
+`Sevencat.SharpBoot.Host` 只接受一个构建好的 `IConfiguration`：它只依赖
+`Microsoft.Extensions.Configuration.Abstractions` 与 `Microsoft.Extensions.DependencyInjection.Abstractions`，
+不负责读 JSON、环境变量或命令行。它额外做的一件事是把门面的 `.env` 解析器接进 `IConfigurationBuilder`：
+
+```csharp
+var configuration = new ConfigurationBuilder()
+    .AddJsonFile("appsettings.json", optional: true)
+    .AddEnvironmentVariables()
+    .AddDotEnv(".env")              // 可选：APP_NAME 等价于 app:name
+    .Build();
+
+var app = new SharpBootBuilder()
+    .ScanTypes(typeof(Program))
+    .UseConfiguration(configuration.AsSharpBootView())
+    .Build();
+```
+
+不想混进 `IConfiguration` 时，用 `CompositeConfigurationView` 把多个视图叠起来，后者覆盖前者：
 
 ```csharp
 var config = new CompositeConfigurationView(
 [
-    new ConfigurationSourceEntry("appsettings.json", 0, jsonView!),
+    new ConfigurationSourceEntry("appsettings.json", 0, configuration.AsSharpBootView()),
     new ConfigurationSourceEntry(".env", 1, DotEnvConfigurationView.Load(".env")!),
-    new ConfigurationSourceEntry("env", 2, MicrosoftConfigurationSources.FromEnvironment()),
 ]);
-
-using var app = new SharpBootBuilder()
-    .ScanTypes(typeof(Program))
-    .UseConfiguration(config)
-    .Build();
 ```
 
 `.env` 的写法很宽松：

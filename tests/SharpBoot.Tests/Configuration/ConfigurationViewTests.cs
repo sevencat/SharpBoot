@@ -24,7 +24,7 @@ public sealed class ConfigurationViewTests
             typeof(MicrosoftConfigurationView).Assembly);
         Assert.Same(
             typeof(SharpBoot.Host.SharpBootContainerBuilder).Assembly,
-            typeof(MicrosoftConfigurationSources).Assembly);
+            typeof(DotEnvConfigurationBuilderExtensions).Assembly);
     }
 
     [Fact]
