@@ -59,8 +59,13 @@ public static class SharpBootEngine
             + $"{scanResult.AutoConfigurations.Count} 个自动配置，"
             + $"{scanResult.Diagnostics.Count} 条扫描诊断，耗时 {scanTimer.ElapsedMilliseconds} ms");
 
+        // 表达式引擎必须一并交给占位符解析器，否则 [Value("...")] 里的 #{} 无法求值：
+        // 只设置 options.Expressions 而不传这里，UseExpressions 对 [Value] 等于没生效。
         var propertyResolver = options.PropertyResolver
-            ?? new PlaceholderPropertyResolver(options.Configuration, scanOptions.ActiveProfiles);
+            ?? new PlaceholderPropertyResolver(
+                options.Configuration,
+                scanOptions.ActiveProfiles,
+                expressions: options.Expressions);
 
         // 切面在注册阶段之前确定：注册与激活都要按它决定是否织入。
         var aspects = scanResult.Components

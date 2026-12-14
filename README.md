@@ -4,10 +4,12 @@ Spring Boot 风格的 .NET IoC 注解框架。目标是把 Spring 的那套注�
 
 内置容器后端，**零 NuGet 依赖**；`IContainerBackend` 仍对外开放，可自行接入第三方容器。
 
+NuGet：[Sevencat.SharpBoot](https://www.nuget.org/packages/Sevencat.SharpBoot) · [Sevencat.SharpBoot.Host](https://www.nuget.org/packages/Sevencat.SharpBoot.Host)
+
 ## 当前状态
 
 核心功能已就绪：扫描与条件装配、四种注入位置、生命周期、AOP 织入、配置绑定、表达式引擎、容器后端规格测试、宿主桥接。
-规格测试 **574 项**全绿（含「文档示例可编译」校验）。
+规格测试 **575 项**全绿（含「文档示例可编译」校验）。
 
 解析路径**零分配**：单例 30 ns、作用域内 50 ns（与 MS.DI 同量级，见 [docs/performance.md](docs/performance.md)）。
 
@@ -38,10 +40,10 @@ dotnet add package Sevencat.SharpBoot
 dotnet add package Sevencat.SharpBoot.Host
 ```
 
-| 包 | 内含 |
-|---|---|
-| `Sevencat.SharpBoot` | 门面兼引擎 + **内置容器后端** + 配置抽象 + `.env` 解析。零 NuGet 依赖 |
-| `Sevencat.SharpBoot.Host` | Generic Host / ASP.NET Core 桥接（`IServiceProviderFactory`）+ `Microsoft.Extensions.Configuration` 适配层 |
+| 包 | NuGet | 内含 |
+|---|---|---|
+| `Sevencat.SharpBoot` | [nuget.org/packages/Sevencat.SharpBoot](https://www.nuget.org/packages/Sevencat.SharpBoot) | 门面兼引擎 + **内置容器后端** + 配置抽象 + `.env` 解析。零 NuGet 依赖 |
+| `Sevencat.SharpBoot.Host` | [nuget.org/packages/Sevencat.SharpBoot.Host](https://www.nuget.org/packages/Sevencat.SharpBoot.Host) | Generic Host / ASP.NET Core 桥接（`IServiceProviderFactory`）+ `Microsoft.Extensions.Configuration` 适配层 |
 
 - `.env` 不需要宿主包（零依赖解析器在门面里）；要读 `appsettings.json` / 环境变量 / 命令行才加 Host。
 - 每个包在 bin 里只产生一个 dll，没有任何被内嵌的第三方程序集。

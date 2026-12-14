@@ -9,13 +9,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- 不再引用真实的 Autofac：SharpBoot.Autofac 已用 ILRepack 内嵌并 internalize。
-         测试若能通过，就证明「用户只引一个包」的交付形态成立；
-         同时引用真实 Autofac 会让同一个类型标识出现两份，反而掩盖问题。
-
-         两个后端可以同时引用：配置适配层与宿主桥接都已收进门面 SharpBoot.dll，
-         后端包里只剩各自的容器逻辑，类型不再重复。 -->
-    <!-- Microsoft.Extensions.Hosting 由 FrameworkReference(Microsoft.AspNetCore.App) 自带，
+    <!-- 只引用门面与宿主包，与用户的真实引用方式一致。
+         Microsoft.Extensions.Hosting 由 FrameworkReference(Microsoft.AspNetCore.App) 自带，
          不能再显式引用（NU1510：框架已提供，显式引用会被忽略）。 -->
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
