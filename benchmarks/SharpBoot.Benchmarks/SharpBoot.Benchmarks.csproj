@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>SharpBoot.Benchmarks</AssemblyName>
+    <RootNamespace>SharpBoot.Benchmarks</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <!-- 基准项目不是交付面：关闭 XML 文档要求与警告即错误，避免为测量代码补注释。 -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS1591;CA1812;CA1822</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" Version="0.13.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SharpBoot\SharpBoot.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 对照基线：Microsoft 官方容器的解析开销。 -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+</Project>

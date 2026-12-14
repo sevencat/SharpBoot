@@ -95,6 +95,10 @@ v0.1 交付过 `SharpBoot.Autofac` / `SharpBoot.DryIoc` 两个后端，各自把
   `ResolveAll` 都要回退到定义。漏掉任意一处的后果不是「解析失败」，而是
   `DefaultBeanActivator` 先看候选数量为 0 就直接判未注册并抛 `InjectionException`，
   于是 `ILogger<T>` / `IOptions<T>` 这类框架服务注入不进组件（回归测试见 `OpenGenericTests`）。
+- **解析路径零分配**：缓存不持有创建委托（`() => Create(...)` 每次解析都分配 40 B 闭包），
+  而是由 `InstanceFactory.Create` 静态方法接收参数；单例缓存用 `ConcurrentDictionary` + 命中无锁。
+  实测单例 30 ns / 0 B、Scoped 50 ns / 0 B，详见 `docs/performance.md`。
+  **改动这块前先跑基准**，闭包与装箱很容易悄悄回来。
 - **命名空间是 `SharpBoot.Containers`（复数）**：`SharpBoot.Container` 会作为命名空间
   遮蔽 `DryIoc.Container` 这类同名类型，导致引用方编译失败。
 

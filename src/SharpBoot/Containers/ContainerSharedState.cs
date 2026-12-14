@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using SharpBoot.Abstractions;
 
 namespace SharpBoot.Containers;
@@ -11,7 +12,9 @@ namespace SharpBoot.Containers;
 /// </remarks>
 internal sealed class ContainerSharedState
 {
-    private readonly Dictionary<InstanceKey, object> _singletons = [];
+    // 用 ConcurrentDictionary 而不是「Dictionary + lock」：单例解析是热路径，
+    // 命中时应当完全无锁。创建仍然走 _sync 保证「只创建一次」与释放顺序。
+    private readonly ConcurrentDictionary<InstanceKey, object> _singletons = new();
     private readonly List<(object Instance, BeanRegistration Registration)> _singletonOrder = [];
     private readonly object _sync = new();
 
@@ -37,10 +40,27 @@ internal sealed class ContainerSharedState
     /// <summary>取单例，不存在时创建。</summary>
     /// <param name="key">实例标识。</param>
     /// <param name="registration">注册声明。</param>
-    /// <param name="factory">创建委托。</param>
+    /// <param name="closedType">闭合后的实现类型。</param>
+    /// <param name="owner">发起解析的容器视图。</param>
+    /// <param name="view">该视图对应的作用域包装。</param>
     /// <returns>实例。</returns>
-    internal object GetOrAddSingleton(InstanceKey key, BeanRegistration registration, Func<object> factory)
+    /// <remarks>
+    /// 不接收创建委托：闭包会在每次解析时分配（见 <see cref="InstanceFactory"/>）。
+    /// 创建在锁内进行，与「一次只创建一个单例」的语义一致。
+    /// </remarks>
+    internal object GetOrAddSingleton(
+        InstanceKey key,
+        BeanRegistration registration,
+        Type closedType,
+        BeanContainer owner,
+        IServiceScope? view)
     {
+        // 快路径：已缓存时不进锁。
+        if (_singletons.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
         lock (_sync)
         {
             if (_singletons.TryGetValue(key, out var existing))
@@ -48,7 +68,7 @@ internal sealed class ContainerSharedState
                 return existing;
             }
 
-            var created = factory();
+            var created = InstanceFactory.Create(this, owner, view, registration, closedType);
             _singletons[key] = created;
             _singletonOrder.Add((created, registration));
             return created;

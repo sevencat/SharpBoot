@@ -51,7 +51,10 @@ internal sealed class AopContainerView : IContainer
     public IReadOnlyList<object> ResolveAll(Type serviceType)
     {
         var all = _inner.ResolveAll(serviceType);
-        return all.Count == 0 ? all : _weaver.WeaveAll(serviceType, all);
+
+        // 未启用 AOP 时原样返回：WeaveAll 会为「无需织入」也复制一份数组，
+        // 而集合解析在注入热路径上，多一次复制没有必要。
+        return all.Count == 0 || !_weaver.IsEnabled ? all : _weaver.WeaveAll(serviceType, all);
     }
 
     /// <inheritdoc />

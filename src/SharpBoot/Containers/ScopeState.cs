@@ -35,11 +35,21 @@ internal sealed class ScopeState
     /// <summary>取缓存实例，不存在时创建并登记释放。</summary>
     /// <param name="key">实例标识。</param>
     /// <param name="registration">注册声明。</param>
-    /// <param name="factory">创建委托。</param>
+    /// <param name="closedType">闭合后的实现类型。</param>
+    /// <param name="owner">发起解析的容器视图。</param>
+    /// <param name="view">该视图对应的作用域包装。</param>
     /// <returns>实例。</returns>
     /// <exception cref="ObjectDisposedException">作用域已释放。</exception>
-    /// <remarks>创建失败不写缓存，避免一次瞬时失败让该 Bean 永远拿不到实例。</remarks>
-    internal object GetOrAdd(InstanceKey key, BeanRegistration registration, Func<object> factory)
+    /// <remarks>
+    /// 不接收创建委托：闭包会在每次解析时分配（见 <see cref="InstanceFactory"/>）。
+    /// 创建失败不写缓存，避免一次瞬时失败让该 Bean 永远拿不到实例。
+    /// </remarks>
+    internal object GetOrAdd(
+        InstanceKey key,
+        BeanRegistration registration,
+        Type closedType,
+        BeanContainer owner,
+        IServiceScope? view)
     {
         lock (_sync)
         {
@@ -50,7 +60,7 @@ internal sealed class ScopeState
                 return existing;
             }
 
-            var created = factory();
+            var created = InstanceFactory.Create(owner.Shared, owner, view, registration, closedType);
             _instances[key] = created;
             _releaseOrder.Add((created, registration));
             return created;

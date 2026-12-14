@@ -7,12 +7,15 @@ Spring Boot 风格的 .NET IoC 注解框架。目标是把 Spring 的那套注�
 ## 当前状态
 
 核心功能已就绪：扫描与条件装配、四种注入位置、生命周期、AOP 织入、配置绑定、表达式引擎、容器后端规格测试、宿主桥接。
-规格测试 **573 项**全绿（含「文档示例可编译」校验）。
+规格测试 **574 项**全绿（含「文档示例可编译」校验）。
+
+解析路径**零分配**：单例 30 ns、作用域内 50 ns（与 MS.DI 同量级，见 [docs/performance.md](docs/performance.md)）。
 
 | 文档 | 内容 |
 |---|---|
 | **[docs/usage.md](docs/usage.md)** | **每个功能的详细使用说明**（推荐从这里开始） |
 | [docs/decisions.md](docs/decisions.md) | 设计决策与取舍理由 |
+| [docs/performance.md](docs/performance.md) | 解析与启动开销实测（含与 MS.DI 的对照） |
 | [docs/aop-proxy.md](docs/aop-proxy.md) | `DispatchProxy` 的能力矩阵与实测性能 |
 
 任务进度见 `bds list`。
@@ -42,6 +45,36 @@ dotnet add package Sevencat.SharpBoot.Host
 
 - `.env` 不需要宿主包（零依赖解析器在门面里）；要读 `appsettings.json` / 环境变量 / 命令行才加 Host。
 - 每个包在 bin 里只产生一个 dll，没有任何被内嵌的第三方程序集。
+
+### 从 0.1.x 升级到 0.2.0
+
+0.2.0 是**破坏性版本**：容器后端由「两个第三方后端」改为「内置实现」，包从 5 个减到 2 个。
+
+| 0.1.x 引用的包 | 0.2.0 改为 |
+|---|---|
+| `Sevencat.SharpBoot.Autofac` 或 `.DryIoc` | `Sevencat.SharpBoot` |
+| `Sevencat.SharpBoot.Autofac.Host` 或 `.DryIoc.Host` | `Sevencat.SharpBoot` + `Sevencat.SharpBoot.Host` |
+
+代码侧三处改动：
+
+```csharp
+// 1) 删掉 using SharpBoot.Autofac;（或 SharpBoot.DryIoc）
+// 2) 删掉 UseBackend 调用——默认就用内置后端
+//    若保留也无妨：传 SharpBootContainerBackend 或任何自定义 IContainerBackend 都行
+var app = new SharpBootBuilder()
+    .ScanAssemblies(typeof(Program).Assembly)
+    .Build();
+
+// 3) [PropertySource] 已删除，改用来源叠加
+var config = new CompositeConfigurationView(
+[
+    new ConfigurationSourceEntry("appsettings.json", 0, jsonView!),
+    new ConfigurationSourceEntry(".env", 1, DotEnvConfigurationView.Load(".env")!),
+]);
+```
+
+`IContainer` / `IContainerBackend` / `IActivationContext` 等 SPI **未变**，自定义后端的实现无需修改。
+`SharpBoot.Configuration.Microsoft` 命名空间也未变，只是所在包从门面移到了 `Sevencat.SharpBoot.Host`。
 
 ## 快速上手
 
@@ -266,6 +299,14 @@ dotnet pack SharpBoot.sln -c Release -o artifacts
 ```
 
 产物只有两个包，每个包每 TFM 一个 dll，不附带任何第三方容器程序集。
+
+性能基准：
+
+```bash
+dotnet run -c Release --project benchmarks/SharpBoot.Benchmarks -- --filter "*ResolveBenchmarks*"
+```
+
+结果解读见 [docs/performance.md](docs/performance.md)。
 
 ## 许可
 

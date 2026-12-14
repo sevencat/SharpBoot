@@ -18,8 +18,20 @@
          导致 [Service]/[Component] 组件注入 ILogger<T> 启动即抛 InjectionException。
          0.1.2：宿主桥接支持「带键 + 实现类型」注册（AddKeyedSingleton<T>(key)），
          构造函数里的 [ServiceKey] 参数由注册键提供；此前这类注册在 ASP.NET Core 里
-         会让 AddOpenApi() 的 OpenApiDocumentService 无法激活（/openapi/v1.json 500）。 -->
-    <Version>0.1.2</Version>
+         会让 AddOpenApi() 的 OpenApiDocumentService 无法激活（/openapi/v1.json 500）。
+
+         0.2.0（破坏性）：包从 5 个减到 2 个。
+         - 新增内置容器后端（SharpBoot.Containers），零 NuGet 依赖；
+           SharpBootBuilder.Build() 不调用 UseBackend 也能直接跑。
+         - 删除 SharpBoot.Autofac / .DryIoc / .Autofac.Host / .DryIoc.Host 四个包。
+           **升级指引**：改成引用 Sevencat.SharpBoot(+.Host)，并删掉 UseBackend 调用
+           与对应的 using；IContainerBackend 未变，自定义后端仍可用。
+         - Microsoft.Extensions.Configuration 适配层从门面移到 SharpBoot.Host，
+           命名空间 SharpBoot.Configuration.Microsoft 不变。只读 .env 的项目无需额外引用。
+         - 删除 [PropertySource] 注解与 PropertySourceResolver，改用
+           CompositeConfigurationView + ConfigurationSourceEntry 叠加来源。
+         - 解析热路径消除闭包分配：单例/Scoped 解析零分配（见 docs/performance.md）。 -->
+    <Version>0.2.0</Version>
     <PackageProjectUrl>https://github.com/sevencat/SharpBoot</PackageProjectUrl>
     <RepositoryUrl>https://github.com/sevencat/SharpBoot.git</RepositoryUrl>
   </PropertyGroup>
