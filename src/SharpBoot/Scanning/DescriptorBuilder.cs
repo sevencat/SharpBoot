@@ -63,7 +63,6 @@ internal sealed class DescriptorBuilder
             AutowiredMethods = autowiredMethods,
             Conditions = [.. type.GetCustomAttributes<ConditionalAttribute>(true)],
             Profiles = [.. type.GetCustomAttributes<ProfileAttribute>(true)],
-            PropertySources = [.. type.GetCustomAttributes<PropertySourceAttribute>(true)],
             Aspect = BuildAspect(type),
             ConfigurationPrefix = bindable?.Prefix,
             ConfigurationValidateOnStart = bindable?.ValidateOnStart ?? true,

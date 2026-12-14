@@ -1,6 +1,5 @@
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
-using SharpBoot.DryIoc;
+using SharpBoot.Containers;
 
 namespace SharpBoot.Tests.Backend;
 
@@ -26,8 +25,7 @@ public sealed class BackendParityTests
 
         return name switch
         {
-            "Autofac" => new AutofacContainerBackend(activator),
-            "DryIoc" => new DryIocContainerBackend(activator),
+            "SharpBoot" => new SharpBootContainerBackend(activator),
             _ => throw new ArgumentException($"未知后端 {name}", nameof(name)),
         };
     }
@@ -44,22 +42,18 @@ public sealed class BackendParityTests
             Lifetime = lifetime,
         };
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 后端报告自己的名称(string name)
+    [Fact]
+    public void 后端报告自己的名称()
     {
-        var backend = CreateBackend(name);
-        Assert.Equal(name, backend.Name);
+        var backend = CreateBackend("SharpBoot");
+        Assert.Equal("SharpBoot", backend.Name);
         Assert.True(backend.SupportsOpenGenerics);
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 单例在多次解析时保持同一实例(string name)
+    [Fact]
+    public void 单例在多次解析时保持同一实例()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>());
 
         using var container = backend.Build();
@@ -67,24 +61,20 @@ public sealed class BackendParityTests
         Assert.Same(container.Resolve<EnglishGreeter>(), container.Resolve<IGreeter>());
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 原型每次新建实例(string name)
+    [Fact]
+    public void 原型每次新建实例()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>(BeanLifetime.Prototype));
 
         using var container = backend.Build();
         Assert.NotSame(container.Resolve<IGreeter>(), container.Resolve<IGreeter>());
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 按名称解析(string name)
+    [Fact]
+    public void 按名称解析()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>(name: "en"));
         backend.Register(Service<ChineseGreeter>(name: "cn"));
 
@@ -93,12 +83,10 @@ public sealed class BackendParityTests
         Assert.Equal("你好", container.Resolve<IGreeter>("cn").Greet());
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 集合解析返回全部注册(string name)
+    [Fact]
+    public void 集合解析返回全部注册()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>());
         backend.Register(Service<ChineseGreeter>());
 
@@ -108,12 +96,10 @@ public sealed class BackendParityTests
         Assert.Equal(2, all.Count);
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 集合解析只收无名注册(string name)
+    [Fact]
+    public void 集合解析只收无名注册()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>());
         backend.Register(Service<ChineseGreeter>(name: "cn"));
 
@@ -129,12 +115,10 @@ public sealed class BackendParityTests
         Assert.Same(all[0], viaEnumerable[0]);
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 只按名称解析不限定类型(string name)
+    [Fact]
+    public void 只按名称解析不限定类型()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>(name: "en"));
 
         using var container = backend.Build();
@@ -145,12 +129,10 @@ public sealed class BackendParityTests
         Assert.Null(container.ResolveOptionalByName("missing"));
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void IsRegistered只反映已登记的服务(string name)
+    [Fact]
+    public void IsRegistered只反映已登记的服务()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>(name: "en"));
 
         Assert.True(backend.IsRegistered(ServiceKey.Of<IGreeter>("en")));
@@ -158,12 +140,10 @@ public sealed class BackendParityTests
         Assert.False(backend.IsRegistered(ServiceKey.Of<IGreeter>("missing")));
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void CountRegistrations按注册条数统计(string name)
+    [Fact]
+    public void CountRegistrations按注册条数统计()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>());
         backend.Register(Service<ChineseGreeter>());
         backend.Register(Service<ChineseGreeter>(name: "cn"));
@@ -173,12 +153,10 @@ public sealed class BackendParityTests
         Assert.Equal(0, backend.CountRegistrations(typeof(IDisposable)));
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 作用域内Scoped实例共享_跨作用域不同(string name)
+    [Fact]
+    public void 作用域内Scoped实例共享_跨作用域不同()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>(BeanLifetime.Scoped));
 
         using var container = backend.Build();
@@ -189,12 +167,10 @@ public sealed class BackendParityTests
         Assert.NotSame(first.Services.Resolve<IGreeter>(), second.Services.Resolve<IGreeter>());
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 作用域释放会释放其托管的可释放组件(string name)
+    [Fact]
+    public void 作用域释放会释放其托管的可释放组件()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(new BeanRegistration
         {
             ImplementationType = typeof(DisposableProbe),
@@ -211,12 +187,10 @@ public sealed class BackendParityTests
         Assert.True(probe.Disposed);
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 工厂注册优先于激活器(string name)
+    [Fact]
+    public void 工厂注册优先于激活器()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(new BeanRegistration
         {
             ImplementationType = typeof(IGreeter),
@@ -228,12 +202,10 @@ public sealed class BackendParityTests
         Assert.Equal("你好", container.Resolve<IGreeter>().Greet());
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 未注册的服务返回null或抛异常(string name)
+    [Fact]
+    public void 未注册的服务返回null或抛异常()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>());
 
         using var container = backend.Build();
@@ -242,25 +214,21 @@ public sealed class BackendParityTests
         Assert.ThrowsAny<Exception>(() => container.Resolve<ChineseGreeter>());
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 构建后不允许继续登记(string name)
+    [Fact]
+    public void 构建后不允许继续登记()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>());
         using var container = backend.Build();
 
         Assert.Throws<ObjectDisposedException>(() => backend.Register(Service<ChineseGreeter>()));
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 激活上下文暴露实现类型与服务键(string name)
+    [Fact]
+    public void 激活上下文暴露实现类型与服务键()
     {
         IActivationContext? captured = null;
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(new BeanRegistration
         {
             ImplementationType = typeof(IGreeter),
@@ -280,12 +248,10 @@ public sealed class BackendParityTests
         Assert.Equal(ServiceKey.Of<IGreeter>("ctx"), captured.RequestedService);
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 激活上下文可解析其它服务(string name)
+    [Fact]
+    public void 激活上下文可解析其它服务()
     {
-        var backend = CreateBackend(name);
+        var backend = CreateBackend("SharpBoot");
         backend.Register(Service<EnglishGreeter>());
         backend.Register(new BeanRegistration
         {

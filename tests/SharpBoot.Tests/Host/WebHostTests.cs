@@ -1,4 +1,4 @@
-﻿using System.Net.Http.Json;
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -7,8 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using SharpBoot.Autofac;
-using SharpBoot.DryIoc;
+using SharpBoot.Containers;
 using SharpBoot.Host;
 using SharpBoot.Tests.Backend;
 
@@ -39,9 +38,7 @@ public sealed class WebHostTests
 
         builder.Host.UseServiceProviderFactory(
             new SharpBootContainerBuilder()
-                .UseBackend(activator => backend == "DryIoc"
-                    ? new DryIocContainerBackend(activator)
-                    : new AutofacContainerBackend(activator))
+                .UseBackend(activator => new SharpBootContainerBackend(activator))
                 .Configure(engine => engine.Scan(
                     typeof(WebHostTests).Assembly,
                     "SharpBoot.Tests.Host")));

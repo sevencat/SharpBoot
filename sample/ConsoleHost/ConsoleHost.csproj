@@ -9,8 +9,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- 控制台只需要后端包；Generic Host / Web 才需要 .Host 合成包。 -->
-    <ProjectReference Include="..\..\src\SharpBoot.Autofac\SharpBoot.Autofac.csproj" />
+    <!-- 控制台要读 appsettings.json：Microsoft 配置适配随 SharpBoot.Host 提供。 -->
+    <ProjectReference Include="..\..\src\SharpBoot.Host\SharpBoot.Host.csproj" />
   </ItemGroup>
 
   <ItemGroup>

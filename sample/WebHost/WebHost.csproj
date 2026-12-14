@@ -8,8 +8,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- 宿主合成包：一个 dll 内含 Autofac 后端（内部化）与 IServiceProviderFactory 桥接。 -->
-    <ProjectReference Include="..\..\src\SharpBoot.Autofac.Host\SharpBoot.Autofac.Host.csproj" />
+    <!-- 宿主集成包：IServiceProviderFactory 桥接 + Microsoft 配置适配。 -->
+    <ProjectReference Include="..\..\src\SharpBoot.Host\SharpBoot.Host.csproj" />
   </ItemGroup>
 
   <ItemGroup>

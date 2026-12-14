@@ -1,6 +1,6 @@
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 using SharpBoot.Configuration;
 using SharpBoot.Engine;
 using SharpBoot.Tests.Engine.Samples;
@@ -18,7 +18,7 @@ public sealed class LifecycleTests
         => new SharpBootBuilder()
             .Scan(typeof(LifecycleTests).Assembly, SampleNamespace)
             .UseConfiguration(InMemoryConfigurationView.Empty)
-            .UseBackend(activator => new AutofacContainerBackend(activator))
+            .UseBackend(activator => new SharpBootContainerBackend(activator))
             .Build();
 
     [Fact]

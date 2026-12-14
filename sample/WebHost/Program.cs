@@ -1,5 +1,4 @@
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
 using SharpBoot.Configuration.Microsoft;
 using SharpBoot.Host;
 using SharpBoot.Samples.WebHost;
@@ -7,9 +6,9 @@ using SharpBoot.Samples.WebHost;
 var builder = WebApplication.CreateBuilder(args);
 
 // 把宿主容器换成 SharpBoot：引擎配置在这里给出，服务集合由宿主稍后交进来。
+// 未指定后端时使用内置实现。
 builder.Host.UseServiceProviderFactory(
     new SharpBootContainerBuilder()
-        .UseBackend(activator => new AutofacContainerBackend(activator))
         .Configure(engine => engine
             .ScanAssemblies(typeof(Program).Assembly)
             .UseConfiguration(new MicrosoftConfigurationView(builder.Configuration))

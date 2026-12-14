@@ -1,5 +1,5 @@
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 using SharpBoot.Configuration;
 using SharpBoot.Engine;
 using SharpBoot.Scanning;
@@ -29,7 +29,7 @@ public sealed class LazyInjectionTests
 
         var resolver = new PlaceholderPropertyResolver(view);
         var activator = new DefaultBeanActivator(resolver, view, diagnostics: null);
-        var backend = new AutofacContainerBackend(activator);
+        var backend = new SharpBootContainerBackend(activator);
 
         foreach (var descriptor in scan.Components)
         {

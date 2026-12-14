@@ -1,5 +1,5 @@
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 using SharpBoot.Configuration;
 using SharpBoot.Engine;
 
@@ -16,25 +16,21 @@ public sealed class AopWeavingTests
 {
     private const string SampleNamespace = "SharpBoot.Tests.Aop.Weaving";
 
-    private static SharpBootApplication Build(string backend = "Autofac")
+    private static SharpBootApplication Build()
     {
         WeavingLog.Reset();
 
         return new SharpBootBuilder()
             .Scan(typeof(AopWeavingTests).Assembly, SampleNamespace)
             .UseConfiguration(InMemoryConfigurationView.Empty)
-            .UseBackend(activator => backend == "DryIoc"
-                ? new SharpBoot.DryIoc.DryIocContainerBackend(activator)
-                : new AutofacContainerBackend(activator))
+            .UseBackend(activator => new SharpBootContainerBackend(activator))
             .Build();
     }
 
-    [Theory]
-    [InlineData("Autofac")]
-    [InlineData("DryIoc")]
-    public void 通过接口调用时按顺序执行通知链(string backend)
+    [Fact]
+    public void 通过接口调用时按顺序执行通知链()
     {
-        using var app = Build(backend);
+        using var app = Build();
 
         var service = app.Container.Resolve<IOrderService>();
         var result = service.Place("A1");
@@ -166,7 +162,7 @@ public sealed class AopWeavingTests
             .Scan(typeof(AopWeavingTests).Assembly, SampleNamespace)
             .UseConfiguration(InMemoryConfigurationView.Empty)
             .UseProxyFactory(NullProxyFactory.Instance)
-            .UseBackend(activator => new AutofacContainerBackend(activator))
+            .UseBackend(activator => new SharpBootContainerBackend(activator))
             .Build();
 
         var service = app.Container.Resolve<IOrderService>();

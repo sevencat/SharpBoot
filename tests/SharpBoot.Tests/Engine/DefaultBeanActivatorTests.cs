@@ -1,5 +1,5 @@
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 using SharpBoot.Configuration;
 using SharpBoot.Engine;
 using SharpBoot.Metadata;
@@ -34,7 +34,7 @@ public sealed class DefaultBeanActivatorTests
         });
 
         var activator = new DefaultBeanActivator(new PlaceholderPropertyResolver(configuration));
-        var backend = new AutofacContainerBackend(activator);
+        var backend = new SharpBootContainerBackend(activator);
         foreach (var descriptor in scan.Components)
         {
             backend.Register(new BeanRegistration

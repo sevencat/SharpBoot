@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Configuration;
 using SharpBoot.Abstractions;
 using SharpBoot.Configuration;
 using SharpBoot.Configuration.Microsoft;

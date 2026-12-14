@@ -1,6 +1,6 @@
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 using SharpBoot.Configuration;
 using SharpBoot.Engine;
 using SharpBoot.Expressions;
@@ -27,7 +27,7 @@ public sealed class BeanReferenceTests
         var app = new SharpBootBuilder()
             .Scan(typeof(BeanReferenceTests).Assembly, SampleNamespace)
             .UseConfiguration(InMemoryConfigurationView.Empty)
-            .UseBackend(activator => new AutofacContainerBackend(activator))
+            .UseBackend(activator => new SharpBootContainerBackend(activator))
             .Build();
 
         var context = new ExpressionContext(container: app.Container);

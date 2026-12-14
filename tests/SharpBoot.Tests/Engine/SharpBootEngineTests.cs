@@ -1,6 +1,6 @@
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 using SharpBoot.Configuration;
 using SharpBoot.Engine;
 using SharpBoot.Tests.Engine.Samples;
@@ -43,7 +43,7 @@ public sealed class SharpBootEngineTests
         return new SharpBootBuilder()
             .Scan(typeof(SharpBootEngineTests).Assembly, SampleNamespace)
             .UseConfiguration(new InMemoryConfigurationView(config))
-            .UseBackend(activator => new AutofacContainerBackend(activator));
+            .UseBackend(activator => new SharpBootContainerBackend(activator));
     }
 
     [Fact]
@@ -130,21 +130,10 @@ public sealed class SharpBootEngineTests
     }
 
     [Fact]
-    public void 缺少后端时给出可操作错误()
-    {
-        var builder = new SharpBootBuilder()
-            .Scan(typeof(SharpBootEngineTests).Assembly, SampleNamespace);
-
-        var error = Assert.Throws<InvalidOperationException>(() => builder.Build());
-
-        Assert.Contains("UseBackend", error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void 缺少扫描范围时给出可操作错误()
     {
-        var builder = new SharpBootBuilder()
-            .UseBackend(activator => new AutofacContainerBackend(activator));
+        // 后端不再必填（默认内置），但扫描范围仍然必填：本框架不做隐式程序集发现。
+        var builder = new SharpBootBuilder();
 
         var error = Assert.Throws<InvalidOperationException>(() => builder.Build());
 
@@ -189,7 +178,7 @@ public sealed class SharpBootEngineTests
             .Build();
 
         Assert.NotNull(app.Report);
-        Assert.Equal("Autofac", app.Report!.BackendName);
+        Assert.Equal("SharpBoot", app.Report!.BackendName);
         Assert.NotEmpty(app.Report.Registered);
     }
 
@@ -203,5 +192,52 @@ public sealed class SharpBootEngineTests
         var report = app.Report!;
         Assert.Contains(report.Skipped, entry => entry.Type == typeof(ConditionallySkippedComponent));
         Assert.DoesNotContain(report.Registered, entry => entry.Type == typeof(ConditionallySkippedComponent));
+    }
+
+    [Fact]
+    public void 未指定后端时使用内置后端()
+    {
+        // 不调用 UseBackend：控制台的最小写法必须能直接构建。
+        var app = new SharpBootBuilder()
+            .Scan(typeof(SharpBootEngineTests).Assembly, SampleNamespace)
+            .UseConfiguration(new InMemoryConfigurationView(new Dictionary<string, string?>
+            {
+                ["storage:root"] = "/data",
+                ["storage:retryCount"] = "1",
+                ["lenient:port"] = "1",
+            }))
+            .CollectReport()
+            .Build();
+
+        using (app)
+        {
+            Assert.Equal("SharpBoot", app.Report!.BackendName);
+            Assert.Equal("user", app.Container.Resolve<IStorage>().Source);
+        }
+    }
+
+    [Fact]
+    public void 显式指定的后端覆盖默认值()
+    {
+        var used = false;
+        var app = new SharpBootBuilder()
+            .Scan(typeof(SharpBootEngineTests).Assembly, SampleNamespace)
+            .UseConfiguration(new InMemoryConfigurationView(new Dictionary<string, string?>
+            {
+                ["storage:root"] = "/data",
+                ["storage:retryCount"] = "1",
+                ["lenient:port"] = "1",
+            }))
+            .UseBackend(activator =>
+            {
+                used = true;
+                return new SharpBootContainerBackend(activator);
+            })
+            .Build();
+
+        using (app)
+        {
+            Assert.True(used, "UseBackend 显式设置的后端必须优先生效。");
+        }
     }
 }

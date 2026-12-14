@@ -1,6 +1,5 @@
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
-using SharpBoot.DryIoc;
+using SharpBoot.Containers;
 using SharpBoot.Engine;
 
 namespace SharpBoot.Tests;
@@ -10,11 +9,9 @@ namespace SharpBoot.Tests;
 /// </summary>
 /// <remarks>
 /// <para>
-/// 两个后端的行为必须一致：一次 <c>IRepository&lt;&gt;</c> 的开放泛型注册，
-/// 让构造器里的 <c>IRepository&lt;Foo&gt;</c> 可注入。Autofac 后端直接问 Autofac
-/// （<c>TryResolve(IEnumerable&lt;T&gt;)</c>）所以天然成立；
-/// DryIoc 后端靠自建索引回答「有没有注册」，索引若只按精确类型查，
-/// 闭合形态就会被判成「未注册」，激活器连容器都不问就抛 InjectionException
+/// 一次 <c>IRepository&lt;&gt;</c> 的开放泛型注册，必须让构造器里的
+/// <c>IRepository&lt;Foo&gt;</c> 可注入：注册表按泛型定义登记，查询时用闭合键回退，
+/// 否则闭合形态会被判成「未注册」，激活器连容器都不问就抛 InjectionException
 /// （真实症状：<c>[Service]</c> 组件注入 <c>ILogger&lt;T&gt;</c> 启动即失败）。
 /// </para>
 /// <para>
@@ -25,19 +22,9 @@ namespace SharpBoot.Tests;
 public sealed class OpenGenericTests
 {
     [Fact]
-    public void DryIoc后端可按闭合形态注入开放泛型注册()
+    public void 后端可按闭合形态注入开放泛型注册()
     {
-        using var app = Build(a => new DryIocContainerBackend(a));
-
-        var consumer = app.Resolve<ClosedGenericConsumer>();
-
-        Assert.NotNull(consumer.Repository);
-    }
-
-    [Fact]
-    public void Autofac后端可按闭合形态注入开放泛型注册()
-    {
-        using var app = Build(a => new AutofacContainerBackend(a));
+        using var app = Build(a => new SharpBootContainerBackend(a));
 
         var consumer = app.Resolve<ClosedGenericConsumer>();
 
@@ -48,7 +35,7 @@ public sealed class OpenGenericTests
     [Fact]
     public void 闭合形态与开放注册共享单例()
     {
-        using var app = Build(a => new DryIocContainerBackend(a));
+        using var app = Build(a => new SharpBootContainerBackend(a));
 
         var first = app.Resolve<ClosedGenericConsumer>();
         var second = app.Resolve<ClosedGenericConsumer>();
@@ -60,7 +47,7 @@ public sealed class OpenGenericTests
     [Fact]
     public void 未注册的闭合泛型仍然解析不到()
     {
-        using var app = Build(a => new DryIocContainerBackend(a));
+        using var app = Build(a => new SharpBootContainerBackend(a));
 
         Assert.Null(app.Container.ResolveOptional(ServiceKey.Of(typeof(ICache<Order>))));
         Assert.False(app.Container.IsRegistered(ServiceKey.Of(typeof(ICache<Order>))));
@@ -72,7 +59,7 @@ public sealed class OpenGenericTests
     [Fact]
     public void 已覆盖的闭合泛型计数为一()
     {
-        using var app = Build(a => new DryIocContainerBackend(a));
+        using var app = Build(a => new SharpBootContainerBackend(a));
 
         var key = ServiceKey.Of(typeof(IRepository<Order>));
 

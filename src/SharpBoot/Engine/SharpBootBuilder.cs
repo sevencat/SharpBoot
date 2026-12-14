@@ -1,6 +1,7 @@
 using System.Reflection;
 using SharpBoot.Abstractions;
 using SharpBoot.Configuration;
+using SharpBoot.Containers;
 using SharpBoot.Scanning;
 
 namespace SharpBoot.Engine;
@@ -118,9 +119,15 @@ public sealed class SharpBootBuilder
         return this;
     }
 
-    /// <summary>设置容器后端工厂。工厂接收引擎构造的激活器。</summary>
+    /// <summary>
+    /// 设置容器后端工厂。工厂接收引擎构造的激活器。
+    /// </summary>
     /// <param name="factory">工厂。</param>
     /// <returns>构建器。</returns>
+    /// <remarks>
+    /// 不调用也能量构建：默认使用内置后端 <see cref="SharpBoot.Containers.SharpBootContainerBackend"/>。
+    /// 只有接入自定义后端时才需要显式设置。
+    /// </remarks>
     public SharpBootBuilder UseBackend(Func<IBeanActivator, IContainerBackend> factory)
     {
         ArgumentNullException.ThrowIfNull(factory);
@@ -231,13 +238,16 @@ public sealed class SharpBootBuilder
 
     /// <summary>构建并启动。</summary>
     /// <returns>启动结果。</returns>
-    /// <exception cref="InvalidOperationException">没有指定容器后端或扫描范围。</exception>
+    /// <exception cref="InvalidOperationException">没有指定扫描范围。</exception>
+    /// <remarks>
+    /// 未调用 <see cref="UseBackend"/> 时使用内置容器后端，因此控制台项目通常只需要
+    /// <c>new SharpBootBuilder().ScanTypes(typeof(Program)).Build()</c>。
+    /// </remarks>
     public SharpBootApplication Build()
     {
-        var backendFactory = _backendFactory
-            ?? throw new InvalidOperationException(
-                "未指定容器后端；请调用 UseBackend，例如 "
-                + "UseBackend(activator => new AutofacContainerBackend(activator))。");
+        // 默认后端在 Build 时才确定，而不是在构造函数里：
+        // 这样 UseBackend 的覆盖语义与其它配置项一致（后设置者生效）。
+        var backendFactory = _backendFactory ?? SharpBootContainerBackend.Create;
 
         if (!_allowEmptyScan && _assemblies.Count == 0 && _rootTypes.Count == 0)
         {

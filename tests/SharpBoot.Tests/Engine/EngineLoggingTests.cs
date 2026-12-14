@@ -1,5 +1,5 @@
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 using SharpBoot.Configuration;
 using SharpBoot.Engine;
 using SharpBoot.Tests.Engine.Samples;
@@ -25,7 +25,7 @@ public sealed class EngineLoggingTests
                 ["storage:root"] = "/data",
                 ["lenient:port"] = "1",
             }))
-            .UseBackend(activator => new AutofacContainerBackend(activator))
+            .UseBackend(activator => new SharpBootContainerBackend(activator))
             .UseLogger(logger)
             .Build();
 
@@ -102,7 +102,7 @@ public sealed class EngineLoggingTests
                 ["storage:root"] = "/data",
                 ["lenient:port"] = "1",
             }))
-            .UseBackend(activator => new AutofacContainerBackend(activator))
+            .UseBackend(activator => new SharpBootContainerBackend(activator))
             .UseLogger(logger)
             .CollectReport()
             .Build();
@@ -110,7 +110,7 @@ public sealed class EngineLoggingTests
         using (app)
         {
             Assert.NotNull(app.Report);
-            Assert.Equal("Autofac", app.Report!.BackendName);
+            Assert.Equal("SharpBoot", app.Report!.BackendName);
         }
     }
 }

@@ -1,6 +1,5 @@
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
-using SharpBoot.DryIoc;
+using SharpBoot.Containers;
 
 namespace SharpBoot.Tests.Backend;
 
@@ -41,13 +40,12 @@ public sealed class BackendFixture
     public override string ToString() => Name;
 
     /// <summary>
-    /// 全部已实现的后端。新增后端时只在这里加一行，
-    /// 所有数据驱动的用例会自动覆盖它。
+    /// 全部已实现的后端。目前只有门面自带的原生后端；
+    /// 将来若要再接第三方容器，在这里加一行即可，所有数据驱动的用例会自动覆盖它。
     /// </summary>
     public static IReadOnlyList<BackendFixture> All { get; } =
     [
-        new("Autofac", activator => new AutofacContainerBackend(activator)),
-        new("DryIoc", activator => new DryIocContainerBackend(activator)),
+        new("SharpBoot", activator => new SharpBootContainerBackend(activator)),
     ];
 
     /// <summary>xUnit 的 <see cref="MemberDataAttribute"/> 数据源。</summary>

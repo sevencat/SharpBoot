@@ -1,6 +1,6 @@
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 using SharpBoot.Configuration;
 using SharpBoot.Engine;
 
@@ -96,7 +96,7 @@ public sealed class ValueComplexBindingTests
         var app = new SharpBootBuilder()
             .Scan(typeof(ValueComplexBindingTests).Assembly, SampleNamespace)
             .UseConfiguration(BuildView())
-            .UseBackend(activator => new AutofacContainerBackend(activator))
+            .UseBackend(activator => new SharpBootContainerBackend(activator))
             .Build();
 
         return app.Container;

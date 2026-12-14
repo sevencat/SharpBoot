@@ -53,12 +53,6 @@ public static class DiagnosticCodes
     /// <summary>条件不满足，注册被跳过。</summary>
     public const string ConditionNotMatched = "SB1030";
 
-    /// <summary>重复的配置源声明已被合并。</summary>
-    public const string DuplicatePropertySource = "SB1040";
-
-    /// <summary>配置源无法加载（路径不存在、格式错误、没有对应的加载方式）。</summary>
-    public const string PropertySourceUnavailable = "SB1041";
-
     /// <summary>配置绑定失败（值无法转换、前缀下无配置、存在未知键）。</summary>
     public const string ConfigurationBindingFailed = "SB1042";
 

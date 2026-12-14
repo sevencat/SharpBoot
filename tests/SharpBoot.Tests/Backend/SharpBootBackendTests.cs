@@ -1,16 +1,18 @@
 using System.Reflection;
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 
 namespace SharpBoot.Tests.Backend;
 
 /// <summary>
-/// 极简激活器：测试用，只支持工厂与无参构造器。
+/// 极简激活器：只支持工厂与无参构造器，用于隔离测后端本身的行为。
 /// </summary>
 internal sealed class StubActivator : IBeanActivator
 {
+    /// <summary>激活次数。</summary>
     public int Activations { get; private set; }
 
+    /// <inheritdoc />
     public object Activate(BeanRegistration registration, IActivationContext context)
     {
         Activations++;
@@ -47,13 +49,6 @@ public sealed class ChineseGreeter : IGreeter
     public string Greet() => "你好";
 }
 
-/// <summary>实现三，带显式名称。</summary>
-public sealed class NamedGreeter : IGreeter
-{
-    /// <inheritdoc />
-    public string Greet() => "named";
-}
-
 /// <summary>可释放的组件，用于验证作用域释放。</summary>
 public sealed class DisposableProbe : IDisposable
 {
@@ -65,15 +60,15 @@ public sealed class DisposableProbe : IDisposable
 }
 
 /// <summary>
-/// Autofac 后端行为规格：解析、命名、集合、生命周期、作用域与释放。
+/// 原生后端的行为规格：解析、命名、集合、生命周期、作用域与释放。
 /// </summary>
-public sealed class AutofacBackendTests
+public sealed class SharpBootBackendTests
 {
-    private static (IContainer Container, AutofacContainerBackend Backend, StubActivator Activator) Build(
+    private static (IContainer Container, SharpBootContainerBackend Backend, StubActivator Activator) Build(
         params BeanRegistration[] registrations)
     {
         var activator = new StubActivator();
-        var backend = new AutofacContainerBackend(activator);
+        var backend = new SharpBootContainerBackend(activator);
         foreach (var registration in registrations)
         {
             backend.Register(registration);
@@ -95,9 +90,9 @@ public sealed class AutofacBackendTests
     [Fact]
     public void 后端元数据正确()
     {
-        var backend = new AutofacContainerBackend(new StubActivator());
+        var backend = new SharpBootContainerBackend(new StubActivator());
 
-        Assert.Equal("Autofac", backend.Name);
+        Assert.Equal("SharpBoot", backend.Name);
         Assert.True(backend.SupportsOpenGenerics);
     }
 
@@ -163,7 +158,7 @@ public sealed class AutofacBackendTests
     [Fact]
     public void IsRegistered只反映已登记的服务键()
     {
-        var backend = new AutofacContainerBackend(new StubActivator());
+        var backend = new SharpBootContainerBackend(new StubActivator());
         backend.Register(Service<EnglishGreeter>(name: "en"));
 
         Assert.True(backend.IsRegistered(ServiceKey.Of<IGreeter>("en")));
@@ -239,7 +234,7 @@ public sealed class AutofacBackendTests
     [Fact]
     public void 构建后不允许继续登记()
     {
-        var backend = new AutofacContainerBackend(new StubActivator());
+        var backend = new SharpBootContainerBackend(new StubActivator());
         backend.Register(Service<EnglishGreeter>());
         using var container = backend.Build();
 

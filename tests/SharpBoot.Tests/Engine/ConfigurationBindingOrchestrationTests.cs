@@ -1,6 +1,6 @@
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 using SharpBoot.Configuration;
 using SharpBoot.Engine;
 using SharpBoot.Metadata;
@@ -68,7 +68,7 @@ public sealed class ConfigurationBindingOrchestrationTests
         var view = new InMemoryConfigurationView(values);
         var resolver = new PlaceholderPropertyResolver(view);
         var activator = new DefaultBeanActivator(resolver, view, diagnostics);
-        var backend = new AutofacContainerBackend(activator);
+        var backend = new SharpBootContainerBackend(activator);
 
         foreach (var descriptor in scan.Components)
         {
@@ -215,7 +215,7 @@ public sealed class ConfigurationBindingOrchestrationTests
 
         var resolver = new PlaceholderPropertyResolver(InMemoryConfigurationView.Empty);
         var activator = new DefaultBeanActivator(resolver, configuration: null, diagnostics: null);
-        var backend = new AutofacContainerBackend(activator);
+        var backend = new SharpBootContainerBackend(activator);
 
         foreach (var descriptor in scan.Components.Where(d => d.ImplementationType == typeof(StorageBindingOptions)))
         {

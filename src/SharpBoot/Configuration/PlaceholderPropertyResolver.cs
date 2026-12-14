@@ -10,8 +10,8 @@ namespace SharpBoot.Configuration;
 /// </summary>
 /// <remarks>
 /// <para>
-/// 当前实现覆盖占位符与类型转换；表达式（<c>#{}</c>）、<c>[PropertySource]</c> 多源叠加、
-/// <c>ConfigurationProperties</c> 绑定与 <c>EnvironmentVariableMode</c> 由 sharpboot-272972.7 补齐。
+/// 覆盖占位符、类型转换、<c>#{}</c> 表达式、<c>[ConfigurationProperties]</c> 绑定与
+/// <c>EnvironmentVariableMode</c>；多源叠加由 <see cref="CompositeConfigurationView"/> 完成。
 /// </para>
 /// <para>
 /// 解析顺序（docs/decisions.md §6.4）：递归替换 <c>${}</c> → 按目标类型转换。

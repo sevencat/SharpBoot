@@ -50,28 +50,22 @@ public sealed class DotEnvFileTests : IDisposable
     }
 
     [Fact]
-    public void 通过PropertySourceResolver注册后可作为配置源()
+    public void 可与其它来源一起叠加()
     {
-        File.WriteAllText(Path.Combine(_root, ".env"), "APP_NAME=from-resolver\n");
+        File.WriteAllText(Path.Combine(_root, ".env"), "APP_NAME=from-env\nAPP_PORT=9000\n");
 
-        var resolver = new PropertySourceResolver().AddDotEnv(_root);
-        var (view, sources) = resolver.Resolve(
-            [new PropertySourceAttribute(".env") { Optional = false }]);
+        var env = DotEnvConfigurationView.Load(Path.Combine(_root, ".env"));
+        Assert.NotNull(env);
 
-        Assert.Single(sources);
-        Assert.Equal("from-resolver", view.GetValue("app.name"));
-        Assert.Empty(resolver.Diagnostics);
-    }
+        // .env 在低位，内存视图在高端覆盖同名键。
+        var merged = new CompositeConfigurationView(
+        [
+            new ConfigurationSourceEntry(".env", 0, env!),
+            new ConfigurationSourceEntry("in-memory", 1, new InMemoryConfigurationView(
+                new Dictionary<string, string?> { ["app:name"] = "from-memory" })),
+        ]);
 
-    [Fact]
-    public void 声明Optional时缺失文件只记信息级诊断()
-    {
-        var resolver = new PropertySourceResolver().AddDotEnv(_root);
-        var (view, sources) = resolver.Resolve(
-            [new PropertySourceAttribute("missing.env") { Optional = true }]);
-
-        Assert.Empty(sources);
-        Assert.Empty(view.GetChildKeys(string.Empty));
-        Assert.Contains(resolver.Diagnostics, d => d.Level == SharpBootDiagnosticLevel.Information);
+        Assert.Equal("from-memory", merged.GetValue("app.name"));
+        Assert.Equal("9000", merged.GetValue("app.port"));
     }
 }

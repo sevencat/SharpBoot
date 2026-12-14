@@ -1,13 +1,13 @@
-﻿# SharpBoot
+# SharpBoot
 
-Spring Boot 风格的 .NET IoC 注解框架。目标是把 Spring 的那套注解语义完整带到 .NET：组件扫描、构造/属性/方法注入、配置与占位符、SpEL 表达式、条件装配、生命周期、AOP 切面，并且**容器后端可替换**。
+Spring Boot 风格的 .NET IoC 注解框架。目标是把 Spring 的那套注解语义完整带到 .NET：组件扫描、构造/属性/方法注入、配置与占位符、SpEL 表达式、条件装配、生命周期、AOP 切面。
 
-后端已实现两个：Autofac 与 DryIoc，共用同一套引擎与规格测试。
+内置容器后端，**零 NuGet 依赖**；`IContainerBackend` 仍对外开放，可自行接入第三方容器。
 
 ## 当前状态
 
-核心功能已就绪：扫描与条件装配、四种注入位置、生命周期、AOP 织入、配置绑定、表达式引擎、双后端一致性、宿主桥接。
-规格测试 **670 项**全绿（含双后端一致性套件与「文档示例可编译」校验）。
+核心功能已就绪：扫描与条件装配、四种注入位置、生命周期、AOP 织入、配置绑定、表达式引擎、容器后端规格测试、宿主桥接。
+规格测试 **573 项**全绿（含「文档示例可编译」校验）。
 
 | 文档 | 内容 |
 |---|---|
@@ -19,51 +19,42 @@ Spring Boot 风格的 .NET IoC 注解框架。目标是把 Spring 的那套注�
 
 ## 交付形态
 
-五个包里，普通项目装两个，Web 项目把第二个换成 Host 版：
+两个包，按「是否需要宿主」二选一：
 
-| 场景 | 安装这两个即可 |
+| 场景 | 安装 |
 |---|---|
-| 控制台 / 类库 | `Sevencat.SharpBoot` + `Sevencat.SharpBoot.Autofac`（或 `.DryIoc`） |
-| Web / 宿主 | `Sevencat.SharpBoot` + `Sevencat.SharpBoot.Autofac.Host`（或 `.DryIoc.Host`） |
+| 控制台 / 类库 / 只需要 `.env` | `Sevencat.SharpBoot` |
+| Web / Generic Host / 要读 `appsettings.json` | `Sevencat.SharpBoot` + `Sevencat.SharpBoot.Host` |
 
 ```bash
-# 控制台
+# 控制台：一个包就够
 dotnet add package Sevencat.SharpBoot
-dotnet add package Sevencat.SharpBoot.Autofac
 
-# Web / Generic Host（换成 DryIoc 版本同理）
+# Web / Generic Host
 dotnet add package Sevencat.SharpBoot
-dotnet add package Sevencat.SharpBoot.Autofac.Host
+dotnet add package Sevencat.SharpBoot.Host
 ```
 
 | 包 | 内含 |
 |---|---|
-| `Sevencat.SharpBoot` | 门面兼引擎：注解、容器无关 SPI、SpEL 表达式引擎、装配编排、`.env` 解析，以及 `Microsoft.Extensions.Configuration` 适配层（`AsSharpBootView`、`AddMicrosoftSources`） |
-| `Sevencat.SharpBoot.Autofac` | Autofac 后端，`Autofac.dll` 以 ILRepack 内部化内嵌 |
-| `Sevencat.SharpBoot.DryIoc` | DryIoc 后端，DryIoc 以**源码**内嵌（public 类型已为 internal） |
-| `Sevencat.SharpBoot.Autofac.Host` | Autofac 后端 + Generic Host / ASP.NET Core 桥接，单 dll |
-| `Sevencat.SharpBoot.DryIoc.Host` | DryIoc 后端 + Generic Host / ASP.NET Core 桥接，单 dll |
+| `Sevencat.SharpBoot` | 门面兼引擎 + **内置容器后端** + 配置抽象 + `.env` 解析。零 NuGet 依赖 |
+| `Sevencat.SharpBoot.Host` | Generic Host / ASP.NET Core 桥接（`IServiceProviderFactory`）+ `Microsoft.Extensions.Configuration` 适配层 |
 
-**后端包互斥**：上述四个后端/宿主包各自包含容器后端类型，**同一项目只能引用其中一个**。
-需要对照测试两个后端时，请拆成两个项目。
-
-**每个包在 bin 里只产生一个 dll**（外加门面 `SharpBoot.dll`），
-容器与配置依赖不会留下额外文件。
+- `.env` 不需要宿主包（零依赖解析器在门面里）；要读 `appsettings.json` / 环境变量 / 命令行才加 Host。
+- 每个包在 bin 里只产生一个 dll，没有任何被内嵌的第三方程序集。
 
 ## 快速上手
 
 ```csharp
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
-using SharpBoot.Autofac;
 using SharpBoot.Configuration;
 using SharpBoot.Engine;
 
 var app = new SharpBootBuilder()
     .ScanAssemblies(typeof(Program).Assembly)           // 扫描范围
     .UseConfiguration(InMemoryConfigurationView.Empty)  // 或 configuration.AsSharpBootView()
-    .UseBackend(a => new AutofacContainerBackend(a))    // 容器后端
-    .Build();                                           // 立即构建 + 预创建单例
+    .Build();                                           // 立即构建 + 预创建单例（默认用内置后端）
 
 using (app)
 {
@@ -169,9 +160,7 @@ public sealed class DynamicResolver(IContainer container)
 用标准的 `AddScoped<T>()`，链路完全走 MS.DI 语义：
 
 ```csharp
-builder.Host.UseServiceProviderFactory(
-    new SharpBootContainerBuilder()
-        .UseBackend(activator => new AutofacContainerBackend(activator)));
+builder.Host.UseServiceProviderFactory(new SharpBootContainerBuilder());
 
 services.AddScoped<MyDbContext>();     // 每个 HTTP 请求一个实例
 services.AddSingleton<ICache, Cache>(); // 全局一个
@@ -183,11 +172,11 @@ AddScoped<T>()  →  ServiceLifetime.Scoped  →  BeanLifetime.Scoped
                 →  HttpContext.RequestServices 即该作用域
 ```
 
-子作用域行为已实测且两后端一致：**同作用域内同一实例、跨作用域不同实例**，作用域释放时回收其托管的可释放对象。
+子作用域行为已实测且行为一致：**同作用域内同一实例、跨作用域不同实例**，作用域释放时回收其托管的可释放对象。
 
 ### 从根容器解析 Scoped 得到应用级实例
 
-**根容器本身就是一个作用域**，两个后端一致：从根容器解析 Scoped 得到的是
+**根容器本身就是一个作用域**，行为一致：从根容器解析 Scoped 得到的是
 「应用生命周期内唯一」的一份，容器释放时一起销毁。
 
 ```csharp
@@ -199,15 +188,13 @@ scope.Services.Resolve<ScopedBean>();     // 每个作用域一份
 
 为什么这样定：
 
-- Autofac 原生就把根 `ILifetimeScope` 当作作用域；DryIoc 官方为同一场景提供
-  `ScopedOrSingleton`。框架采用同一语义，两个后端不需要各自特判。
 - **注意副作用**：单例里注入的 Scoped 依赖会拿到根作用域那一份，生命周期被延长到整个应用。
   如果那是 `DbContext` 之类的每请求状态，请改为注入 `IContainer`（`IServiceScopeFactory`）
   按需开作用域，而不是把 Scoped 直接塞进单例。
 
 ### `[Order]` 决定创建顺序，但依赖优先
 
-`[Order]` 值**小者先创建**，两个后端一致。排序键依次为：`Order` → 程序集名 → `MetadataToken`，
+`[Order]` 值**小者先创建**，行为一致。排序键依次为：`Order` → 程序集名 → `MetadataToken`，
 因此未标注的组件保持**源码声明顺序**。
 
 ```csharp
@@ -234,7 +221,7 @@ scope.Services.Resolve<ScopedBean>();     // 每个作用域一份
 
 | 限制 | 现状 | 说明 |
 |---|---|---|
-| 单例依赖 Scoped | 单例拿到根作用域的那一份，生命周期被延长到应用结束 | 与 Autofac / DryIoc 原生语义一致，见 §5.6 |
+| 单例依赖 Scoped | 单例拿到根作用域的那一份，生命周期被延长到应用结束 | 与 Spring 容器语义一致，见 §5.6 |
 | 从根容器解析 Scoped | 得到应用级唯一实例（根容器即作用域） | 见 §5.6 |
 | `[Autowired]` 集合注入只支持 `IEnumerable<T>` | 多实现注入请声明 `IEnumerable<T>`；`List<T>`/`IList<T>` 不支持。**字典映射** `IReadOnlyDictionary<string,T>` 支持（注意与 `[Value]` 的集合绑定区分开） | 设计如此，见 §5.5 |
 | 循环依赖 | 构造器环与属性环都直接报错（`CircularDependencyException`，消息含完整链路） | 设计如此，见 §5.3 |
@@ -244,7 +231,7 @@ scope.Services.Resolve<ScopedBean>();     // 每个作用域一份
 | 配置键写法 | 大小写、`:`/`.`/`__` 层级分隔、`-`/`_` 单词分隔都互认（`retry-count` ≡ `RetryCount`）；环境变量层只做标准转换 | 设计如此，见 §6.1.1 |
 | 占位符里的 `:` | 是默认值分隔符（`${key:default}`），路径要用点号；把路径写成冒号会被明确报错并提示正确写法 | 设计如此，见 §6.2.1 |
 | 原型 | 不执行 `[PreDestroy]`，也不由容器释放 `IDisposable`——与 Spring 一致，容器不跟踪 prototype 的销毁 | 设计如此，见 §4.8.3 |
-| 四个后端/宿主包互斥 | 同一项目只能引用一个 | 设计如此，见 §1 |
+| 第三方容器 | 不支持开箱接入；`IContainerBackend` 对外开放，可自行实现 | 设计如此，见 §1.1 |
 
 ## 关键设计决定
 
@@ -257,28 +244,28 @@ scope.Services.Resolve<ScopedBean>();     // 每个作用域一份
 - **不支持循环依赖**，属性环与构造器环都直接报错。`Lazy<T>` / `ObjectFactory<T>` 只能推迟**首次解析**，
   不能打破构造器环（容器在激活前就检测到环），正确做法是重构依赖方向或改为按需从容器获取。
 - **不支持 NativeAOT / 裁剪**：扫描与反射装配跟裁剪本质对立，需要 AOT 请用别的 DI 方案。
-- **配置适配层放在门面里**：`IConfiguration` ↔ `IConfigurationView` 的桥接编入 `SharpBoot.dll`，
-  因此门面依赖 `Microsoft.Extensions.Configuration.*`。这是为了四个后端/宿主包不重复内嵌同一批类型。
-  `.env` 文件由门面自带的零依赖解析器处理（`DotEnvConfigurationView`）。
+- **配置适配层放在宿主包里**：`IConfiguration` ↔ `IConfigurationView` 的桥接编入
+  `SharpBoot.Host.dll`，因此门面保持零 NuGet 依赖，控制台不被拖入 DI 与配置生态。
+  `.env` 由门面自带的零依赖解析器处理（`DotEnvConfigurationView`）。
 - **`[Value]` 不只支持标量**：整串单个 `${key}` 且目标类型无法由字符串构造时，按配置节绑定，
   因此实体、`IList<T>`/`IReadOnlyList<T>`、`IDictionary<string,V>`/`IReadOnlyDictionary<string,V>` 都能注入。
 
 ## 构建
 
 ```bash
-dotnet tool restore        # 首次：还原 ilrepack（用于内嵌容器）
 dotnet build SharpBoot.sln
 dotnet test SharpBoot.sln
 ```
 
-`SharpBoot.Autofac` 在每次构建结束后把 `Autofac.dll` 内嵌进自身并 `internalize`，
-因此输出目录里只有一个 `SharpBoot.Autofac.dll`。跳过 `dotnet tool restore` 会在这里报错。
+没有额外工具步骤：内置后端直接用 C# 实现，不需要 ILRepack 之类的合并工具。
 
-打包会额外验证产物里没有独立的容器程序集：
+打包：
 
 ```bash
 dotnet pack SharpBoot.sln -c Release -o artifacts
 ```
+
+产物只有两个包，每个包每 TFM 一个 dll，不附带任何第三方容器程序集。
 
 ## 许可
 

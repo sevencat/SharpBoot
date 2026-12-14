@@ -1,4 +1,4 @@
-﻿# 使用说明
+# 使用说明
 
 每个功能一节，每节都给出可直接编译运行的示例。所有示例都基于 `net8.0`/`net10.0` + C# 12。
 
@@ -16,7 +16,7 @@
 3. [组件声明](#3-组件声明)
 4. [扫描范围](#4-扫描范围)
 5. [注入](#5-注入)
-6. [`[Value]` 配置注⼊](#6-value-配置注入)
+6. [`[Value]` 配置注入](#6-value-配置注入)
 7. [`[ConfigurationProperties]` 强类型绑定](#7-configurationproperties-强类型绑定)
 8. [配置源](#8-配置源)
 9. [生命周期](#9-生命周期)
@@ -38,27 +38,25 @@
 ## 1. 安装与最小示例
 
 ```bash
-# 控制台 / 类库
+# 控制台 / 类库：只要一个包
 dotnet add package Sevencat.SharpBoot
-dotnet add package Sevencat.SharpBoot.Autofac        # 或 Sevencat.SharpBoot.DryIoc
 
-# Web / Generic Host
+# Web / Generic Host：再加宿主包（含 Microsoft 配置适配）
 dotnet add package Sevencat.SharpBoot
-dotnet add package Sevencat.SharpBoot.Autofac.Host   # 或 Sevencat.SharpBoot.DryIoc.Host
+dotnet add package Sevencat.SharpBoot.Host
 ```
 
-> 后端包互斥：同一项目只能引用其中一个（四个包各自含完整后端，配置适配层在门面里）。
+> 门面**零 NuGet 依赖**，自带容器后端。控制台要读 `appsettings.json`、环境变量或命令行时
+> 才加 `Sevencat.SharpBoot.Host`；`.env` 由门面自带的 `DotEnvConfigurationView` 处理，不需要宿主包。
 
 ```csharp
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
-using SharpBoot.Autofac;
 using SharpBoot.Engine;
 
 var app = new SharpBootBuilder()
-    .ScanAssemblies(typeof(Program).Assembly)          // 扫哪些程序集
-    .UseBackend(a => new AutofacContainerBackend(a))    // 用哪个容器
-    .Build();                                           // 立刻构建 + 预创建单例
+    .ScanAssemblies(typeof(Program).Assembly)   // 扫哪些程序集
+    .Build();                                   // 立刻构建 + 预创建单例（默认用内置后端）
 
 using (app)
 {
@@ -75,13 +73,23 @@ public sealed class Greeter : IGreeter
 public interface IGreeter { string Greet(); }
 ```
 
+**后端是可选配置**：不调用 `UseBackend` 时使用内置实现（`SharpBootContainerBackend`）。
+只有接入自定义后端时才需要显式设置：
+
+```csharp
+var app = new SharpBootBuilder()
+    .ScanAssemblies(typeof(Program).Assembly)
+    .UseBackend(activator => new MyContainerBackend(activator))   // 自定义实现
+    .Build();
+```
+
 `Build()` 会做四件事：扫描 → 注册 → 构建容器 → **预创建所有非 `[Lazy]` 单例**（让配置错误在启动期暴露）。
 
 ---
 
 ## 2. DI 全流程与执行顺序
 
-这一节把所有相关顺序一次讲清，全部经规格测试固化（`DiFlowTests`，双后端）。
+这一节把所有相关顺序一次讲清，全部经规格测试固化（`DiFlowTests`）。
 
 ### 2.1 启动：七个阶段
 
@@ -735,29 +743,19 @@ public sealed class AppConfiguration { }
 
 ## 8. 配置源
 
-### 8.1 来源类型
+### 8.1 三种来源
 
-| 标识 | 说明 |
-|---|---|
-| `*.json` / `*.yml` / `*.yaml` / `*.ini` | 磁盘文件，相对当前目录 |
-| `embedded:XXX.json` | 程序集内嵌资源（或 `Embedded = true`） |
-| `env` | 环境变量 |
-| `commandline` | 命令行参数 |
-| `*.env` | dotenv 文件（门面自带零依赖解析器） |
+| 来源 | 需要什么 | 用法 |
+|---|---|---|
+| 内存字典 | 门面 | `new InMemoryConfigurationView(dict)` |
+| `.env` 文件 | 门面（零依赖） | `DotEnvConfigurationView.Load(path)` |
+| `appsettings.json` / 环境变量 / 命令行 / 内嵌资源 | **`Sevencat.SharpBoot.Host`** | `MicrosoftConfigurationSources.*` 或 `configuration.AsSharpBootView()` |
 
-```csharp
-[Component]
-[PropertySource("appsettings.json")]
-[PropertySource("appsettings.Development.json", Optional = true, Order = 1)]
-public sealed class App { }
-```
-
-多个来源按 `Order` 升序叠加，**后者覆盖前者**；未填 `Order` 时按声明顺序。
-来源不可用时按 `Optional` 决定报错还是跳过。
+`.env` 因此不需要引宿主包；要读 `appsettings.json` 时才加 `Sevencat.SharpBoot.Host`。
 
 ### 8.2 用 Microsoft.Extensions.Configuration
 
-适配层在门面里（`SharpBoot.Configuration.Microsoft` 命名空间），已随 `Sevencat.SharpBoot` 带入：
+适配层在宿主包里（`SharpBoot.Configuration.Microsoft` 命名空间，保持与 v0.1 一致）：
 
 ```csharp
 using Microsoft.Extensions.Configuration;
@@ -771,20 +769,39 @@ var configuration = new ConfigurationBuilder()
 var app = new SharpBootBuilder()
     .ScanAssemblies(typeof(Program).Assembly)
     .UseConfiguration(configuration.AsSharpBootView())   // 包装成 IConfigurationView
-    .UseBackend(a => new AutofacContainerBackend(a))
     .Build();
 ```
 
-一次性注册文件/环境变量/命令行来源：
+单独加载某个来源时用工厂方法，它们都返回 `IConfigurationView`：
 
 ```csharp
-var (view, sources, diagnostics) = MicrosoftConfigurationSources.Build(
-    [new PropertySourceAttribute("appsettings.json")],
-    basePath: AppContext.BaseDirectory,
-    args: args);
+var json = MicrosoftConfigurationSources.LoadFile(AppContext.BaseDirectory, "appsettings.json");
+var env = MicrosoftConfigurationSources.FromEnvironment();
+var cli = MicrosoftConfigurationSources.FromCommandLine(args);
+var embedded = MicrosoftConfigurationSources.LoadEmbedded(typeof(Program).Assembly, "appsettings.json");
 ```
 
-### 8.3 `.env`
+### 8.3 叠加多个来源
+
+用 `CompositeConfigurationView` + `ConfigurationSourceEntry`：按 `Order` 升序，**后者覆盖前者**。
+
+```csharp
+var config = new CompositeConfigurationView(
+[
+    new ConfigurationSourceEntry("appsettings.json", 0, json!),
+    new ConfigurationSourceEntry(".env", 1, DotEnvConfigurationView.Load(".env")!),
+    new ConfigurationSourceEntry("env", 2, MicrosoftConfigurationSources.FromEnvironment()),
+]);
+
+var app = new SharpBootBuilder()
+    .ScanAssemblies(typeof(Program).Assembly)
+    .UseConfiguration(config)
+    .Build();
+```
+
+`config.FindProvider("app.name")` 可以查出某个键最终由哪个来源提供，便于排障。
+
+### 8.4 `.env`
 
 ```env
 # .env
@@ -797,24 +814,41 @@ QUOTED="say \"hi\""
 ```
 
 ```csharp
-var resolver = new PropertySourceResolver().AddDotEnv(AppContext.BaseDirectory);
+var env = DotEnvConfigurationView.Load(Path.Combine(AppContext.BaseDirectory, ".env"));
 ```
 
 - 支持：`KEY=VALUE`、整行/行尾注释、`export` 前缀、单/双引号、双引号内 `\n \t \" \\`、
   值中 `${NAME}` 引用同文件先前键。
 - `APP_NAME=booking` 能被 `${app.name}` 命中（同样的标准转换）。
-- 文件不存在返回 `null`，由 `Optional` 决定报错还是跳过。
+- 文件不存在返回 `null`，由调用方决定是报错还是忽略。
 
-### 8.4 自定义配置源
+### 8.5 自定义配置源
+
+实现 `IConfigurationView` 两个成员即可，任何数据源都能接：
 
 ```csharp
-var resolver = new PropertySourceResolver();
-resolver.AddProvider("my-source", path => LoadFromDatabase(path));
+public sealed class DbConfigurationView : IConfigurationView
+{
+    // 键统一用冒号分层，与框架内部表示一致（appsettings / 环境变量都归一化成这样）。
+    private readonly Dictionary<string, string> _rows = LoadFromDatabase();
 
-var (view, sources) = resolver.Resolve([new PropertySourceAttribute("my-source")]);
+    public string? GetValue(string key)
+        => _rows.TryGetValue(key, out var value) ? value : null;
+
+    public IReadOnlyList<string> GetChildKeys(string key)
+    {
+        var prefix = key.Length == 0 ? string.Empty : key + ":";
+        return [.. _rows.Keys
+            .Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(k => k[prefix.Length..].Split(':')[0])
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
+    }
+}
 ```
 
-`*` 表示默认处理器（未命中其它标识时使用）。
+> `GetChildKeys` 决定强类型绑定与 `[Value]` 集合绑定能否枚举到子节点；
+> 只用标量时返回空数组也能工作。
+
 
 ---
 
@@ -874,7 +908,7 @@ public sealed class Worker
 - 销毁回调**逆序**执行（后创建的先销毁），单个失败只记诊断、不中断其它释放。
 - `[Lazy]` 与 `[PostConstruct]` 组合时，回调在**首次解析时**执行，不是启动时。
 
-**销毁回调在哪个生命周期生效**（已实测，双后端一致）：
+**销毁回调在哪个生命周期生效**（已实测）：
 
 | 生命周期 | 时机 | 是否执行 `[PreDestroy]` / `DestroyMethod` | 是否释放 `IDisposable` |
 |---|---|---|---|
@@ -924,8 +958,8 @@ public sealed class ScopedResolver(IServiceScope scope)
 
 ### 10.3 Scoped 与根容器
 
-**根容器本身就是一个作用域**（与 Autofac 原生行为、以及 DryIoc 官方 MS.DI 适配器的
-`ScopedOrSingleton` 一致）。因此从根容器解析 Scoped 得到的是「应用生命周期内唯一」的实例：
+**根容器本身就是一个作用域**，与 Spring 的容器语义一致。因此从根容器解析 Scoped 得到的是
+「应用生命周期内唯一」的实例：
 
 ```csharp
 var a = app.Container.Resolve<DbSession>();
@@ -967,9 +1001,8 @@ public sealed class Good(IContainer container)
 `IDisposable.Dispose()`；同一个作用域内按「后创建先释放」的顺序执行。根作用域的那一份随
 容器一起释放（在单例销毁之后）。
 
-这条路径两个后端共用同一套语义：Autofac 把 Scoped 实例挂到所属作用域的
-`ILifetimeScope.Disposer` 上，DryIoc 挂到所属 `IScope` 上，所以**根容器不需要任何特判**——
-它本来就是作用域，释放逻辑与子作用域完全一致。
+释放队列由容器自己维护（`ScopeState`），因此**根容器不需要任何特判**——它本来就是作用域，
+释放逻辑与子作用域完全一致。单例的注解回调由引擎的 `Shutdown` 统一执行，早于容器释放。
 
 ---
 
@@ -992,7 +1025,7 @@ public sealed class Second { }
 public sealed class Unordered { }    // 未标注 = 0，与 First 同级，按元数据标记排
 ```
 
-实测创建顺序（两个后端一致）：
+实测创建顺序：
 
 ```
 Unordered(0) → First(0) → Second(10)
@@ -1040,7 +1073,7 @@ public sealed class ApiServer { }
 
 ## 12. `[Primary]` 与多候选
 
-同一接口有多个实现时，按类型解析会**报歧义**（不像 Autofac 那样静默取最后一个）：
+同一接口有多个实现时，按类型解析会**报歧义**（不会静默取某一个）：
 
 ```csharp
 [Service("alipay")] public sealed class AlipayGateway : IPaymentGateway { }
@@ -1155,7 +1188,6 @@ var app = new SharpBootBuilder()
     .ScanAssemblies(typeof(Program).Assembly)
     .ExcludeAutoConfigurations(typeof(CacheAutoConfiguration))   // 按类型
     .ExcludeAutoConfigurations("LoggingAutoConfiguration")       // 按名称
-    .UseBackend(a => new AutofacContainerBackend(a))
     .Build();
 ```
 
@@ -1343,7 +1375,6 @@ public sealed class MyModule : IocModule
 ```csharp
 new SharpBootBuilder()
     .AddModule(new MyModule())
-    .UseBackend(a => new AutofacContainerBackend(a))
     .Build();
 ```
 
@@ -1410,13 +1441,11 @@ public sealed class AuditProcessor : IBeanPostProcessor
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using SharpBoot.Autofac;
 using SharpBoot.Host;
 
 var host = Host.CreateDefaultBuilder(args)
     .UseServiceProviderFactory(
-        new SharpBootContainerBuilder()
-            .UseBackend(a => new AutofacContainerBackend(a))
+        new SharpBootContainerBuilder()     // 未指定后端时用内置实现
             .Configure(engine => engine.ScanAssemblies(typeof(Program).Assembly)))
     .ConfigureServices(services =>
     {
@@ -1519,7 +1548,6 @@ services.AddSingleton<Func<ILegacyClock>>(sp => () => sp.GetRequiredService<ILeg
 var app = new SharpBootBuilder()
     .ScanAssemblies(typeof(Program).Assembly)      // 可以没有：导入本身就够
     .ImportServiceCollection(services)              // 旧注册并入
-    .UseBackend(a => new AutofacContainerBackend(a))
     .Build();
 
 var clock = app.Resolve<ILegacyClock>();           // 旧服务照常可用
@@ -1537,28 +1565,26 @@ var clock = app.Resolve<ILegacyClock>();           // 旧服务照常可用
 **能力差异（重要）**：导入的注册**没有扫描元数据**，所以只有构造器注入生效——
 属性/字段注入、`[PostConstruct]`、AOP 织入都不适用。需要这些能力时把类型改成 `[Component]` 扫描。
 
-> 该扩充方法在 `Sevencat.SharpBoot.Host`（源码）里，随 `SharpBoot.Autofac.Host` /
-> `SharpBoot.DryIoc.Host` 一起提供。纯控制台项目若不想引 Host 版包，
+> 该扩充方法在 `Sevencat.SharpBoot.Host` 里。纯控制台项目若不想引 Host 包，
 > 也可以手写一个 `IocModule` 把需要的几条注册 `context.Add(...)` 进去（见 §17）。
 
 ### 19.6 包边界与 MS.DI 语义差异
 
-**包边界**：
+**包边界**（只有两个包）：
 
 | 场景 | 需要引用 |
 |---|---|
-| 控制台 / 类库 / 测试 | 门面 `Sevencat.SharpBoot` + 一个后端包（`Sevencat.SharpBoot.Autofac` 或 `.DryIoc`） |
-| Generic Host / ASP.NET Core | 门面 + 一个宿主合成包（`Sevencat.SharpBoot.Autofac.Host` 或 `.DryIoc.Host`），**不要再引对应后端包** |
-| 只做扫描与配置 | 只引门面（配置适配层已编入门面） |
+| 控制台 / 类库 / 测试 / 只需要 `.env` | `Sevencat.SharpBoot` |
+| 要读 `appsettings.json`、环境变量、命令行、内嵌资源 | `Sevencat.SharpBoot` + `Sevencat.SharpBoot.Host` |
+| Generic Host / ASP.NET Core | 同上（Host 包同时提供 `IServiceProviderFactory` 桥接） |
 
-- 门面**不是零依赖**：配置适配层（`MicrosoftConfigurationView`、`AddMicrosoftSources`、`.env`）
-  编在 `SharpBoot.dll` 内，因此带 `Microsoft.Extensions.Configuration.*` 依赖。
-  这是为了「同一类型只出现在一个程序集」而刻意接受的代价（见 decisions §1）。
-- 四个后端/宿主包**互斥**：同一项目引用两个会得到两份同名类型（配置适配层除外），
-  表现为 `CS0433` 或类型标识不一致。
-- `SharpBoot.Host` 只是源码边界，不单独发布；它的内容已编入两个宿主合成包。
-  Web 项目引用合成包后，`UseServiceProviderFactory`、`AddHostedService`、`HttpContext.RequestServices`
-  等全部照常工作。
+- 门面**零 NuGet 依赖**：注解、引擎、内置容器后端、配置抽象与 `.env` 解析都在里面，
+  控制台只引一个包就能完整运行。
+- 门面不引 `Microsoft.Extensions.DependencyInjection`：宿主桥接在 `SharpBoot.Host`，
+  不用 Generic Host 的项目不会被拖入 DI 生态。
+- 门面不对 `SharpBoot.Host` 开放 `Microsoft.Extensions.Configuration` 类型：
+  两者之间只通过 `IConfigurationView` 交流。
+- `SharpBoot.Host` 由 `PublicApiTests` 守住「公开面只有 `SharpBoot.*` 类型」。
 
 **与 Microsoft.Extensions.DependencyInjection 的语义差异**：
 
@@ -1593,7 +1619,6 @@ var app = new SharpBootBuilder()
     .UseLogger(myLogger)             // ISharpBootLogger
     .UseDiagnostics(myDiagnostics)   // ISharpBootDiagnostics
     .CollectReport()                 // 收集完整装配报告
-    .UseBackend(a => new AutofacContainerBackend(a))
     .Build();
 
 foreach (var d in app.Diagnostics)
@@ -1633,14 +1658,14 @@ Console.WriteLine(app.RegisteredBeanNames.Count);
 | 循环依赖 | 构造器环与属性环**都直接报错**（`CircularDependencyException`，含完整链路）。`Lazy<T>` / `ObjectFactory<T>` **不能**打破构造器环 |
 | 集合注入 | 注入点只支持 `IEnumerable<T>`；`List<T>` / `IList<T>` / `T[]` 不可用（`[Value]` 的集合绑定是另一码事）。字典映射 `IReadOnlyDictionary<string,T>` **支持** |
 | 类代理 | 不支持。切面只能作用于有接口的服务，且需通过接口解析 |
-| 开放泛型 | Autofac 完整支持；DryIoc 只做构造器注入，属性注入与 AOP 不生效（`SB1070`）。两个后端都支持**按闭合形态注入**（`IRepository<>` 注册 → `IRepository<Foo>` 可注入） |
+| 开放泛型 | 只做构造器注入，属性注入与 AOP 不生效（`SB1070`）。支持**按闭合形态注入**（`IRepository<>` 注册 → `IRepository<Foo>` 可注入） |
 | Scoped | 根容器本身是一个作用域：从根容器解析得到「应用级唯一」实例；单例可以依赖 Scoped（会被延长到应用结束） |
 | 容器自身 | `IContainer` / `IServiceScope` 可注入，但 `IEnumerable<IContainer>` 无意义（不扩展集合语义） |
 | NativeAOT / 裁剪 | 不支持（扫描与反射装配跟裁剪本质对立） |
 | `[Configuration]` 子类增强 | 不支持。配置类内直接调用自身 `[Bean]` 方法会得到新实例 |
 | `[ConditionalOnSingleCandidate]` | 只判断注册数是否为 1，**不**考虑 `[Primary]` |
 | 环境变量键 | 只做标准转换（`app.name` → `APP_NAME`），不做连字符宽松匹配（无法枚举环境变量） |
-| 后端包 | 四个后端/宿主包互斥，同一项目只能引用一个 |
+| 第三方容器 | 不支持。内置后端是唯一实现；`IContainerBackend` 仍对外开放，可自行接入 |
 | DI 注册的类型 | 只有构造器注入；没有属性注入、`[PostConstruct]`、AOP |
-| 原型 | 不执行 `[PreDestroy]` / `DestroyMethod`；容器也不跟踪其 `IDisposable`（两个后端一致，与 Spring 相同） |
-| 破坏性操作 | 单例依赖 Scoped 会被延长到应用结束（不再报错） |
+| 原型 | 不执行 `[PreDestroy]` / `DestroyMethod`；容器也不跟踪其 `IDisposable`（与 Spring 相同） |
+| 单例依赖 Scoped | Scoped 会被延长到应用结束，等同于应用级单例 |

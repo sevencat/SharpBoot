@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
-using SharpBoot.Autofac;
 using SharpBoot.Configuration.Microsoft;
 using SharpBoot.Engine;
 
@@ -32,8 +31,7 @@ internal static class Program
             .UseLogger(TextWriterSharpBootLogger.ToConsole(SharpBootLogLevel.Debug))
             .UseDiagnostics(new ConsoleDiagnostics())
             .CollectReport()
-            .UseBackend(activator => new AutofacContainerBackend(activator))
-            .Build();
+            .Build();   // 未指定后端时使用内置实现
 
         // 装配报告含注册表与「条件不满足」的跳过原因；未开启 CollectReport 时为 null。
         Console.WriteLine(app.Report?.ToText());

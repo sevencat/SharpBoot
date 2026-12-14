@@ -1,4 +1,4 @@
-﻿using SharpBoot.Abstractions;
+using SharpBoot.Abstractions;
 using SharpBoot.Attributes;
 
 namespace SharpBoot.Tests.Documentation;

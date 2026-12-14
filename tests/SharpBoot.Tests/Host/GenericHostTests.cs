@@ -3,9 +3,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
+using SharpBoot.Containers;
 using SharpBoot.Configuration;
-using SharpBoot.DryIoc;
 using SharpBoot.Engine;
 using SharpBoot.Host;
 using SharpBoot.Tests.Backend;
@@ -34,9 +33,7 @@ public sealed class GenericHostTests
                 new Dictionary<string, string?> { ["host:name"] = "generic-host-test" }))
             .UseServiceProviderFactory(
                 new SharpBootContainerBuilder()
-                    .UseBackend(activator => backend == "DryIoc"
-                        ? new DryIocContainerBackend(activator)
-                        : new AutofacContainerBackend(activator))
+                    .UseBackend(activator => new SharpBootContainerBackend(activator))
                     .Configure(engine => engine
                         .Scan(typeof(GenericHostTests).Assembly, "SharpBoot.Tests.Host")
                         .UseConfiguration(InMemoryConfigurationView.Empty)));

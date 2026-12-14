@@ -6,20 +6,24 @@ using Microsoft.Extensions.Configuration;
 namespace SharpBoot.Tests.Configuration;
 
 /// <summary>
-/// 配置抽象：内存实现、Microsoft 适配器，以及「配置适配层位于门面内」的架构守卫。
+/// 配置抽象：内存实现、Microsoft 适配器，以及「适配层位于宿主包内」的架构守卫。
 /// </summary>
 public sealed class ConfigurationViewTests
 {
     [Fact]
-    public void 配置适配层位于门面包内()
+    public void 配置适配层位于宿主包内()
     {
-        // 适配层从独立包搬进门面：四个交付包内嵌它的副本会撞类型标识，
-        // 因此断言它与 IConfigurationView 同程序集（见 docs/decisions.md §6.1）。
-        Assert.Same(
+        // 门面保持零 NuGet 依赖：Microsoft.Extensions.Configuration 的桥接放在宿主包，
+        // 因此断言它与 IConfigurationView 不同程序集、与 SharpBootContainerBuilder 同程序集
+        // （见 docs/decisions.md §6.1）。
+        Assert.NotSame(
             typeof(IConfigurationView).Assembly,
             typeof(MicrosoftConfigurationView).Assembly);
         Assert.Same(
-            typeof(IConfigurationView).Assembly,
+            typeof(SharpBoot.Host.SharpBootContainerBuilder).Assembly,
+            typeof(MicrosoftConfigurationView).Assembly);
+        Assert.Same(
+            typeof(SharpBoot.Host.SharpBootContainerBuilder).Assembly,
             typeof(MicrosoftConfigurationSources).Assembly);
     }
 

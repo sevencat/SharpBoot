@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using SharpBoot.Abstractions;
-using SharpBoot.Autofac;
-using SharpBoot.DryIoc;
+using SharpBoot.Containers;
 using SharpBoot.Engine;
 using SharpBoot.Host;
 using SharpBoot.Tests.Backend;
@@ -98,9 +97,7 @@ public sealed class HostBridgeTests
         var services = new ServiceCollection();
         configure(services);
 
-        var builder = new SharpBootContainerBuilder(services).UseBackend(activator => backend == "DryIoc"
-            ? new DryIocContainerBackend(activator)
-            : new AutofacContainerBackend(activator));
+        var builder = new SharpBootContainerBuilder(services).UseBackend(activator => new SharpBootContainerBackend(activator));
 
         engine?.Invoke(builder.SharpBoot);
 
@@ -339,15 +336,15 @@ public sealed class HostBridgeTests
     }
 
     [Fact]
-    public void 没有配置后端时给出可操作的错误()
+    public void 没有配置后端时回落到内置后端()
     {
         var services = new ServiceCollection();
         services.AddSingleton<IGreeter, Greeter>();
 
-        var error = Assert.Throws<InvalidOperationException>(
-            () => new SharpBootContainerBuilder(services).Build());
+        // 宿主路径同样不需要显式 UseBackend：默认用内置后端。
+        using var provider = (SharpBootServiceProvider)new SharpBootContainerBuilder(services).Build();
 
-        Assert.Contains("UseBackend", error.Message, StringComparison.Ordinal);
+        Assert.Equal("hello", provider.GetRequiredService<IGreeter>().Greet());
     }
 
     [Theory]
@@ -363,16 +360,13 @@ public sealed class HostBridgeTests
         Assert.True(service.Disposed);
     }
 
-    [Theory]
-    [MemberData(nameof(Backends))]
-    public void 工厂路径保留在实例上配置的后端与引擎设置(string backend)
+    [Fact]
+    public void 工厂路径保留在实例上配置的后端与引擎设置()
     {
         // 这是 Generic Host / ASP.NET Core 的真实调用顺序：
         // 1) 先把配置写到工厂实例；2) 宿主收集完服务后调 CreateBuilder；3) 再调 CreateServiceProvider。
         var factory = new SharpBootContainerBuilder()
-            .UseBackend(activator => backend == "DryIoc"
-                ? new DryIocContainerBackend(activator)
-                : new AutofacContainerBackend(activator))
+            .UseBackend(activator => new SharpBootContainerBackend(activator))
             .Configure(engine => engine.UseProfiles("host-test"));
 
         var services = new ServiceCollection();
@@ -380,8 +374,8 @@ public sealed class HostBridgeTests
 
         var containerBuilder = factory.CreateBuilder(services);
 
-        // 派生构建器必须与原实例共享同一份引擎配置，否则后端会丢、
-        // Build 会报「未指定容器后端」。
+        // 派生构建器必须与原实例共享同一份引擎配置，否则后端设置会丢
+        // （未设置时虽然会回落到内置后端，但显式设置的自定义后端就会失效）。
         Assert.Same(factory.SharpBoot, containerBuilder.SharpBoot);
 
         using var provider = (SharpBootServiceProvider)factory.CreateServiceProvider(containerBuilder);
@@ -389,14 +383,11 @@ public sealed class HostBridgeTests
         Assert.Equal("hello", provider.GetRequiredService<IGreeter>().Greet());
     }
 
-    [Theory]
-    [MemberData(nameof(Backends))]
-    public void 同一构建器不能重复构建(string backend)
+    [Fact]
+    public void 同一构建器不能重复构建()
     {
         var builder = new SharpBootContainerBuilder(new ServiceCollection())
-            .UseBackend(activator => backend == "DryIoc"
-                ? new DryIocContainerBackend(activator)
-                : new AutofacContainerBackend(activator));
+            .UseBackend(activator => new SharpBootContainerBackend(activator));
 
         (builder.Build() as IDisposable)?.Dispose();
 

@@ -112,9 +112,6 @@ public sealed class ComponentDescriptor
     /// <summary>配置绑定是否忽略未知键，来自 <c>[ConfigurationProperties]</c> 的声明，默认 <see langword="true"/>。</summary>
     public bool ConfigurationIgnoreUnknownFields { get; init; } = true;
 
-    /// <summary>类型上声明的配置源。</summary>
-    public IReadOnlyList<PropertySourceAttribute> PropertySources { get; init; } = [];
-
     /// <summary>切面描述；非切面时为 <see langword="null"/>。</summary>
     public AspectDescriptor? Aspect { get; init; }
 
